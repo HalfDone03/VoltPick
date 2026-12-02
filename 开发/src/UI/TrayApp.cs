@@ -104,9 +104,9 @@ namespace DeviceBattery
             _tray = new NotifyIcon();
             _tray.ContextMenuStrip = _menu;
             _tray.Text = "VoltPick：正在检测…";
-            _tray.Icon = IconFactory.BuildDigits(_iconSize, "…", Theme.Faint, false,
+            _tray.Icon = IconFactory.BuildDevice(_iconSize, "…", Theme.Faint, false,
                 AppSettings.Current.DigitPercent, false, AppSettings.Current.IconStyle,
-                AppSettings.Current.IconFont);
+                AppSettings.Current.IconFont, DeviceCategory.Unknown);
             _tray.Visible = true;
             _tray.MouseClick += OnTrayMouseClick;
             _tray.BalloonTipClicked += OnBalloonTipClicked;
@@ -426,9 +426,9 @@ namespace DeviceBattery
                 NotifyIcon icon = new NotifyIcon();
                 icon.ContextMenuStrip = _menu;
                 icon.Text = "VoltPick";
-                icon.Icon = IconFactory.BuildDigits(_iconSize, "…", Theme.Faint, false,
+                icon.Icon = IconFactory.BuildDevice(_iconSize, "…", Theme.Faint, false,
                     AppSettings.Current.DigitPercent, false, AppSettings.Current.IconStyle,
-                    AppSettings.Current.IconFont);
+                    AppSettings.Current.IconFont, DeviceCategory.Unknown);
                 icon.Visible = true;
                 icon.MouseClick += OnTrayMouseClick;
                 icon.BalloonTipClicked += OnBalloonTipClicked;
@@ -866,18 +866,19 @@ namespace DeviceBattery
         private void SetIconFor(NotifyIcon target, string text, Color color, bool dim, bool charging,
             DeviceCategory category = DeviceCategory.Unknown)
         {
-            bool withCategory = AppSettings.Current.TrayShowCategoryIcon &&
-                IconFactory.CanDrawCategoryGlyph(_iconSize, category);
+            bool withDevice = string.Equals(
+                AppSettings.NormalizeIconLayout(AppSettings.Current.TrayIconLayout),
+                "device", StringComparison.Ordinal);
             string key = _iconSize + "|" + text + "|" + color.ToArgb() + "|" + dim + "|" +
                          charging + "|" + AppSettings.Current.DigitPercent + "|" + AppSettings.Current.IconStyle +
-                         "|" + AppSettings.Current.IconFont + "|" + withCategory + "|" + category;
+                         "|" + AppSettings.Current.IconFont + "|" + withDevice + "|" + category;
             if (string.Equals(target.Tag as string, key, StringComparison.Ordinal))
             {
                 return;
             }
 
-            Icon icon = withCategory
-                ? IconFactory.BuildDigitsWithCategory(_iconSize, text, color, dim,
+            Icon icon = withDevice
+                ? IconFactory.BuildDevice(_iconSize, text, color, dim,
                     AppSettings.Current.DigitPercent, charging, AppSettings.Current.IconStyle,
                     AppSettings.Current.IconFont, category)
                 : IconFactory.BuildDigits(_iconSize, text, color, dim, AppSettings.Current.DigitPercent,

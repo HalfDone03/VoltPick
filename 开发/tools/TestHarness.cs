@@ -14,7 +14,7 @@ internal static class TestHarness
     // 所以把期望条数也钉死：新增/删除断言后必须同步改这里。
     // 305（基线）+ 23（键盘）+ 38（耳机）+ 23（鼠标）+ 10（手柄）+ 7（AirPods）
     //   + 19（历史统计）+ 5（新增设置项）+ 31（任务栏显示含托盘色）+ 8（托盘类别图标）= 470。
-    private const int ExpectedChecks = 470;
+    private const int ExpectedChecks = 472;
 
     private static int _passed;
     private static int _failed;
@@ -1847,56 +1847,121 @@ internal static class TestHarness
         Check("命中区间定位第 1 台", TaskbarStripRenderer.HitTest(empty, 60) == 1, "hit1");
         Check("区间外返回 -1", TaskbarStripRenderer.HitTest(empty, 45) == -1, "gap");
 
-        // 托盘类别图标：16px 以上才画，左右半区都要有墨迹，四种类别都能画出来。
-        Check("16px 可画类别图标", IconFactory.CanDrawCategoryGlyph(16, DeviceCategory.Mouse), "16 mouse");
-        Check("8px 不画类别图标", !IconFactory.CanDrawCategoryGlyph(8, DeviceCategory.Mouse), "8 mouse");
-        Check("未知类别不画图标", !IconFactory.CanDrawCategoryGlyph(16, DeviceCategory.Unknown), "unknown");
-        using (Icon withCat = IconFactory.BuildDigitsWithCategory(16, "88", Theme.Green, false, 80,
+        // 托盘图标：16px 用「设备图形 + 右侧竖直电量条」，24px 以上用「图形 + 数字」。
+        DeviceCategory[] allCats = new DeviceCategory[]
+        {
+            DeviceCategory.Mouse, DeviceCategory.Keyboard, DeviceCategory.Headset, DeviceCategory.Gamepad
+        };
+
+        using (Icon devIcon = IconFactory.BuildDevice(16, "88", Theme.Green, false, 80,
             false, "classic", "auto", DeviceCategory.Mouse))
         using (Icon plain = IconFactory.BuildDigits(16, "88", Theme.Green, false, 80, false, "classic", "auto"))
-        using (Bitmap catBmp = withCat.ToBitmap())
+        using (Bitmap devBmp = devIcon.ToBitmap())
         using (Bitmap plainBmp = plain.ToBitmap())
         {
-            Check("类别图标保持 16px 尺寸", withCat.Width == 16 && withCat.Height == 16,
-                withCat.Width + "x" + withCat.Height);
-            int leftInk = 0;
-            int rightInk = 0;
+            Check("设备图标保持 16px 尺寸", devIcon.Width == 16 && devIcon.Height == 16,
+                devIcon.Width + "x" + devIcon.Height);
+            int glyphInk = 0;
+            int barInk = 0;
             int diff = 0;
             for (int y = 0; y < 16; y++)
             {
                 for (int x = 0; x < 16; x++)
                 {
-                    if (catBmp.GetPixel(x, y).A > 40)
+                    if (devBmp.GetPixel(x, y).A > 40)
                     {
-                        if (x < 5) leftInk++; else rightInk++;
+                        if (x < 12) glyphInk++; else barInk++;
                     }
-                    if (catBmp.GetPixel(x, y).ToArgb() != plainBmp.GetPixel(x, y).ToArgb()) diff++;
+                    if (devBmp.GetPixel(x, y).ToArgb() != plainBmp.GetPixel(x, y).ToArgb()) diff++;
                 }
             }
-            Check("左侧类别图标有墨迹", leftInk >= 3, leftInk.ToString());
-            Check("右侧数字有墨迹", rightInk >= 5, rightInk.ToString());
-            Check("带类别图标与纯数字位图不同", diff > 5, diff.ToString());
+            Check("16px 左侧有设备图形墨迹", glyphInk >= 20, glyphInk.ToString());
+            Check("16px 右侧有电量条墨迹", barInk >= 6, barInk.ToString());
+            Check("设备图标与纯数字位图不同", diff > 40, diff.ToString());
         }
-        bool allCategoriesOk = true;
-        foreach (DeviceCategory cat in new DeviceCategory[]
-            { DeviceCategory.Mouse, DeviceCategory.Keyboard, DeviceCategory.Headset, DeviceCategory.Gamepad })
+
+        // 四类设备图形必须互相可区分：两两比较左区像素，形状不同即算区分。
+        int distinctPairs = 0;
+        int glyphOk = 0;
+        Bitmap[] catBitmaps = new Bitmap[allCats.Length];
+        try
         {
-            using (Icon icon = IconFactory.BuildDigitsWithCategory(16, "55", Theme.Blue, false, 80,
-                false, "soft", "auto", cat))
-            using (Bitmap bitmap = icon.ToBitmap())
+            for (int i = 0; i < allCats.Length; i++)
             {
+                using (Icon icon = IconFactory.BuildDevice(16, "55", Theme.Blue, false, 80,
+                    false, "soft", "auto", allCats[i]))
+                {
+                    catBitmaps[i] = new Bitmap(icon.ToBitmap());
+                }
                 int ink = 0;
                 for (int y = 0; y < 16; y++)
                 {
-                    for (int x = 0; x < 5; x++)
+                    for (int x = 0; x < 12; x++)
                     {
-                        if (bitmap.GetPixel(x, y).A > 40) ink++;
+                        if (catBitmaps[i].GetPixel(x, y).A > 40) ink++;
                     }
                 }
-                if (ink < 3) allCategoriesOk = false;
+                if (ink >= 20) glyphOk++;
+            }
+            for (int a = 0; a < allCats.Length; a++)
+            {
+                for (int b = a + 1; b < allCats.Length; b++)
+                {
+                    int changed = 0;
+                    for (int y = 0; y < 16; y++)
+                    {
+                        for (int x = 0; x < 12; x++)
+                        {
+                            if (catBitmaps[a].GetPixel(x, y).ToArgb() != catBitmaps[b].GetPixel(x, y).ToArgb())
+                            {
+                                changed++;
+                            }
+                        }
+                    }
+                    if (changed >= 10) distinctPairs++;
+                }
             }
         }
-        Check("四类设备图标都有墨迹", allCategoriesOk, "categories");
+        finally
+        {
+            for (int i = 0; i < catBitmaps.Length; i++)
+            {
+                if (catBitmaps[i] != null) catBitmaps[i].Dispose();
+            }
+        }
+        Check("四类设备图形都有足够墨迹", glyphOk == allCats.Length, glyphOk + "/" + allCats.Length);
+        Check("四类设备图形两两可区分", distinctPairs == 6, distinctPairs + "/6");
+
+        // 电量条高度随电量单调：低电的竖条必须比高电短。
+        int lowBar = DeviceBarInk(20);
+        int highBar = DeviceBarInk(95);
+        Check("电量条随电量伸缩", lowBar > 0 && highBar > lowBar, lowBar + " -> " + highBar);
+        // 充电态换画闪电，形状与同电量的普通态必须不同。
+        int chargeDiff = DeviceDiffInk(16, "85", true);
+        Check("充电态画闪电而非电量条", chargeDiff >= 8, chargeDiff.ToString());
+
+        // 24px 以上改为「图形 + 数字」并排：右侧要出现数字墨迹。
+        using (Icon wide = IconFactory.BuildDevice(24, "85", Theme.Green, false, 80,
+            false, "soft", "auto", DeviceCategory.Mouse))
+        using (Bitmap wideBmp = wide.ToBitmap())
+        {
+            int rightInk = 0;
+            for (int y = 0; y < 24; y++)
+            {
+                for (int x = 14; x < 24; x++)
+                {
+                    if (wideBmp.GetPixel(x, y).A > 40) rightInk++;
+                }
+            }
+            Check("24px 右侧有数字墨迹", wide.Width == 24 && rightInk >= 30, rightInk.ToString());
+        }
+
+        // 图标内容设置：默认 device，非法值回落 device，digits 可正确读写。
+        Check("图标内容设置默认与回落",
+            AppSettings.NormalizeIconLayout(null) == "device" &&
+            AppSettings.NormalizeIconLayout("bogus") == "device" &&
+            AppSettings.NormalizeIconLayout("digits") == "digits",
+            AppSettings.NormalizeIconLayout(null) + "/" + AppSettings.NormalizeIconLayout("digits"));
 
         // 托盘图标状态色：显式固定色优先，自动配色才按低电/充电/满电分级。
         bool savedAutoColor = AppSettings.Current.AutoColor;
@@ -2506,6 +2571,53 @@ internal static class TestHarness
         DeviceState forceClone = jump.Clone();
         Check("克隆保留解除隐藏", forceClone.ForceVisible, "forceVisible");
         Check("新设备默认不解除隐藏", !fresh.ForceVisible, "forceVisible");
+    }
+
+    /// <summary>
+    /// 16px 设备图标右区（x>=12）的墨迹像素数：电量条高度随电量增减，
+    /// 用它验证「电量越高竖条越长」。
+    /// </summary>
+    private static int DeviceBarInk(int percent)
+    {
+        using (Icon icon = IconFactory.BuildDevice(16, percent.ToString(), Theme.Green, false, 80,
+            false, "soft", "auto", DeviceCategory.Mouse))
+        using (Bitmap bitmap = icon.ToBitmap())
+        {
+            int ink = 0;
+            for (int y = 0; y < 16; y++)
+            {
+                for (int x = 12; x < 16; x++)
+                {
+                    if (bitmap.GetPixel(x, y).A > 40) ink++;
+                }
+            }
+            return ink;
+        }
+    }
+
+    /// <summary>
+    /// 同电量下「充电」与「不充电」两张设备图标的像素差异数：
+    /// 充电时右区画的是闪电而不是电量条，形状必须不同。
+    /// </summary>
+    private static int DeviceDiffInk(int size, string text, bool charging)
+    {
+        using (Icon charge = IconFactory.BuildDevice(size, text, Theme.Green, false, 80,
+            charging, "soft", "auto", DeviceCategory.Mouse))
+        using (Icon normal = IconFactory.BuildDevice(size, text, Theme.Green, false, 80,
+            !charging, "soft", "auto", DeviceCategory.Mouse))
+        using (Bitmap a = charge.ToBitmap())
+        using (Bitmap b = normal.ToBitmap())
+        {
+            int diff = 0;
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    if (a.GetPixel(x, y).ToArgb() != b.GetPixel(x, y).ToArgb()) diff++;
+                }
+            }
+            return diff;
+        }
     }
 
     /// <summary>无底色图标：返回 { 不透明像素数, 墨迹宽度, 四角不透明像素数 }，用于验证「没有底块」。</summary>

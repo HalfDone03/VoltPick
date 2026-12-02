@@ -69,7 +69,7 @@ namespace DeviceBattery
         private SurfaceButton _colorButton;
         private IconStylePreview _iconPreview;
         private CheckBox _showVoltage;
-        private CheckBox _trayCategoryIcon;
+        private ComboBox _iconLayout;
         private CheckBox _taskbarWidget;
         private NumericUpDown _taskbarOffset;
         private CheckBox _allowVoltageEstimate;

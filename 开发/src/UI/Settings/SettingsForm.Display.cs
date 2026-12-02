@@ -23,7 +23,27 @@ namespace DeviceBattery
             }
 
             _iconPreview.SetState(IconStyleValue(), AppSettings.IconFontKey(_iconFont.SelectedIndex),
-                DigitValue(), false);
+                DigitValue(), false, AppSettings.IconLayoutKey(_iconLayout.SelectedIndex),
+                IconPreviewCategory());
+        }
+
+        /// <summary>
+        /// 预览里画哪一类设备图形：跟「图标设备」下拉走，选「自动选择」时用鼠标做示例。
+        /// </summary>
+        private DeviceCategory IconPreviewCategory()
+        {
+            if (_iconDevice == null)
+            {
+                return DeviceCategory.Mouse;
+            }
+            switch (_iconDevice.SelectedIndex)
+            {
+                case 1: return DeviceCategory.Mouse;
+                case 2: return DeviceCategory.Keyboard;
+                case 3: return DeviceCategory.Headset;
+                case 4: return DeviceCategory.Gamepad;
+                default: return DeviceCategory.Mouse;
+            }
         }
 
         private void BuildDisplayPage()
@@ -35,23 +55,24 @@ namespace DeviceBattery
             _digitSize = NewCombo(new string[] { "不显示数字（留点）", "较小", "标准", "较大" });
             _iconStyle = NewCombo(new string[] { "柔和（细窄）", "经典（高大）", "圆润（扁矮）" });
             _iconFont = NewCombo(AppSettings.IconFontLabels);
+            _iconLayout = NewCombo(AppSettings.IconLayoutLabels);
             _iconPreview = new IconStylePreview();
             _iconStyle.SelectedIndexChanged += delegate { UpdateIconPreview(); };
             _digitSize.SelectedIndexChanged += delegate { UpdateIconPreview(); };
             _iconFont.SelectedIndexChanged += delegate { UpdateIconPreview(); };
+            _iconLayout.SelectedIndexChanged += delegate { UpdateIconPreview(); };
             _autoColor = NewCheck("按电量自动配色");
             _autoColor.CheckedChanged += delegate { UpdateColorButton(); };
-            _trayCategoryIcon = NewCheck("在电量旁显示设备类型图标（鼠标/键盘/耳机/手柄）");
             _colorButton = NewButton("选择颜色…", false);
             _colorButton.Click += delegate { PickColor(); };
             tray.AddRow(NewLabel("显示内容", 96), _displayMode);
             tray.AddRow(NewLabel("图标设备", 96), _iconDevice);
+            tray.AddRow(NewLabel("图标内容", 96), _iconLayout);
             tray.AddRow(NewLabel("数字大小", 96), _digitSize);
             tray.AddRow(NewLabel("图标样式", 96), _iconStyle);
             tray.AddRow(NewLabel("数字字体", 96), _iconFont);
             tray.AddRow(NewLabel("效果预览", 96), _iconPreview);
             tray.AddRow(_autoColor);
-            tray.AddRow(_trayCategoryIcon);
             tray.AddRow(NewLabel("固定颜色", 96), _colorButton);
             _display.Add(tray);
 

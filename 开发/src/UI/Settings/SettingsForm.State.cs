@@ -31,7 +31,7 @@ namespace DeviceBattery
                 _iconStyle.SelectedIndex = IconStyleIndex(current.IconStyle);
             _iconFont.SelectedIndex = AppSettings.IconFontIndex(current.IconFont);
                 _autoColor.Checked = current.AutoColor;
-                _trayCategoryIcon.Checked = current.TrayShowCategoryIcon;
+                _iconLayout.SelectedIndex = AppSettings.IconLayoutIndex(current.TrayIconLayout);
                 _showVoltage.Checked = current.ShowVoltage;
                 _allowVoltageEstimate.Checked = current.AllowVoltageEstimate;
                 _taskbarWidget.Checked = current.TaskbarWidgetEnabled;
@@ -71,7 +71,7 @@ namespace DeviceBattery
             current.IconStyle = IconStyleValue();
             current.IconFont = AppSettings.IconFontKey(_iconFont.SelectedIndex);
             current.AutoColor = _autoColor.Checked;
-            current.TrayShowCategoryIcon = _trayCategoryIcon.Checked;
+            current.TrayIconLayout = AppSettings.IconLayoutKey(_iconLayout.SelectedIndex);
             current.ShowVoltage = _showVoltage.Checked;
             current.AllowVoltageEstimate = _allowVoltageEstimate.Checked;
             current.TaskbarWidgetEnabled = _taskbarWidget.Checked;

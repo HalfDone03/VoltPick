@@ -28,6 +28,8 @@ namespace DeviceBattery
         private float _factor = 1f;
         private string _style = "soft";
         private string _font = "auto";
+        private string _layout = "device";
+        private DeviceCategory _category = DeviceCategory.Mouse;
         private int _digitPercent = 80;
         private bool _charging;
         private bool _dirty = true;
@@ -46,13 +48,22 @@ namespace DeviceBattery
         /// </summary>
         private const int DesignHeight = 88;
 
-        /// <summary>换样式/字体/数字大小时调用，下次绘制前重建位图。</summary>
+        /// <summary>换样式/字体/数字大小/图标内容时调用，下次绘制前重建位图。</summary>
         public void SetState(string style, string font, int digitPercent, bool charging)
+        {
+            SetState(style, font, digitPercent, charging, "device", DeviceCategory.Mouse);
+        }
+
+        /// <summary>同上，并指定图标内容（device/digits）与要画哪类设备图形。</summary>
+        public void SetState(string style, string font, int digitPercent, bool charging,
+            string layout, DeviceCategory category)
         {
             _style = string.IsNullOrEmpty(style) ? "soft" : style;
             _font = string.IsNullOrEmpty(font) ? "auto" : font;
             _digitPercent = digitPercent;
             _charging = charging;
+            _layout = string.IsNullOrEmpty(layout) ? "device" : layout;
+            _category = category;
             _dirty = true;
             DropIcons();
             Invalidate();
@@ -115,9 +126,14 @@ namespace DeviceBattery
                 try
                 {
                     // 用真实接口画，保证「预览里什么样、托盘里就什么样」。
-                    _icons[i] = IconFactory.BuildDigits(px, _digitPercent > 0 ? "88" : "", Theme.StatusColor(
-                        _charging ? DeviceStatus.Charging : DeviceStatus.Online, 88),
-                        false, _digitPercent, _charging, _style, _font);
+                    Color previewColor = Theme.StatusColor(
+                        _charging ? DeviceStatus.Charging : DeviceStatus.Online, 88);
+                    string previewText = _digitPercent > 0 ? "88" : "";
+                    _icons[i] = string.Equals(_layout, "digits", StringComparison.Ordinal)
+                        ? IconFactory.BuildDigits(px, previewText, previewColor,
+                            false, _digitPercent, _charging, _style, _font)
+                        : IconFactory.BuildDevice(px, previewText, previewColor,
+                            false, _digitPercent, _charging, _style, _font, _category);
                     _pixels[i] = px;
                 }
                 catch (Exception)

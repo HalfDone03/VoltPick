@@ -146,42 +146,231 @@ namespace DeviceBattery
         }
 
         /// <summary>
-        /// 类别图标用 Segoe Fluent Icons 字形画在左侧，占约 7px 宽、接近全高；
-        /// 数字在右侧。比 4px 剪影醒目得多，接近 BatteryHub 的任务栏显示。
+        /// 托盘主图标：左边画设备图形（鼠标/键盘/耳机/手柄），右边表示电量。
+        /// 16px 槽位里数字本身就占满 15~16px，再塞图形必然糊成一团；所以按尺寸分两套：
+        /// 16px 用「图形 + 右侧竖直电量条」，24px 以上用「图形 + 数字」。
         /// </summary>
-        public static Icon BuildDigitsWithGlyph(int size, string text, Color color, bool dim,
+        public static Icon BuildDevice(int size, string text, Color color, bool dim,
             int digitPercent, bool charging, string style, string font, DeviceCategory category)
         {
-            if (!CanDrawCategoryGlyph(size, category))
+            int percent = 0;
+            bool known = int.TryParse(text, out percent);
+            if (!known)
             {
-                return BuildDigits(size, text, color, dim, digitPercent, charging, style, font);
+                percent = 0;
             }
+
             try
             {
-                IconSpec spec = SpecFor(style, font);
-                using (Bitmap direct = new Bitmap(size, size, PixelFormat.Format32bppArgb))
+                if (size >= 24)
                 {
-                    using (Graphics graphics = Graphics.FromImage(direct))
-                    {
-                        graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                        graphics.PixelOffsetMode = PixelOffsetMode.Half;
-                        graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                        graphics.Clear(Color.Transparent);
-                        // 左侧 7px 写字形，右侧留给数字。
-                        float glyphWidth = size * 0.42f;
-                        RectangleF glyphArea = new RectangleF(0f, 0f, glyphWidth, size);
-                        DrawCategoryGlyphFont(graphics, size, glyphArea, category, color, dim);
-                        DrawPlain(graphics, size, text, color, dim, digitPercent,
-                            charging && size >= 20, spec, style,
-                            new RectangleF(glyphWidth, 0f, size - glyphWidth, size));
-                    }
-                    return FromBitmap(direct);
+                    return BuildDeviceWide(size, text, color, dim, digitPercent, charging,
+                        style, font, category, percent);
+                }
+                if (size >= 14)
+                {
+                    return BuildDeviceCompact(size, color, dim, charging, category, percent);
                 }
             }
             catch (Exception)
             {
-                return BuildDigits(size, text, color, dim, digitPercent, charging, style, font);
+                // 新图标是装饰：任何绘制异常都回落纯数字，托盘不能变空白。
             }
+            return BuildDigits(size, text, color, dim, digitPercent, charging, style, font);
+        }
+
+        /// <summary>
+        /// 大图标（面板/预览/高 DPI）：左边设备图形占 58% 宽，右边数字占 42%。
+        /// Impact 是最窄的常用正体，24px 下两位数字只要 10px，能稳稳塞进右区。
+        /// </summary>
+        private static Icon BuildDeviceWide(int size, string text, Color color, bool dim, int digitPercent,
+            bool charging, string style, string font, DeviceCategory category, int percent)
+        {
+            using (Bitmap direct = new Bitmap(size, size, PixelFormat.Format32bppArgb))
+            {
+                using (Graphics graphics = Graphics.FromImage(direct))
+                {
+                    graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                    graphics.PixelOffsetMode = PixelOffsetMode.Half;
+                    graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                    graphics.Clear(Color.Transparent);
+
+                    int glyphWidth = (int)Math.Round(size * 0.58f);
+                    if (glyphWidth < 1)
+                    {
+                        glyphWidth = 1;
+                    }
+                    DrawDeviceGlyph(graphics, category,
+                        new RectangleF(0f, 0f, glyphWidth, size),
+                        Math.Max(8, (int)Math.Round(size * 0.72f)), color, dim);
+
+                    if (digitPercent > 0 && !string.IsNullOrEmpty(text))
+                    {
+                        DrawWideDigits(graphics, size, glyphWidth, text, color, dim, charging);
+                    }
+                    else if (charging)
+                    {
+                        DrawDeviceBolt(graphics, size, color, dim);
+                    }
+                }
+                return FromBitmap(direct);
+            }
+        }
+
+        /// <summary>大图标右侧的数字：Impact 窄体，垂直居中，装不下时逐档降字号。</summary>
+        private static void DrawWideDigits(Graphics graphics, int size, int left, string text,
+            Color color, bool dim, bool charging)
+        {
+            float width = size - left;
+            float right = width;
+            if (charging)
+            {
+                // 充电时给闪电留出右上角，数字可用高度不变、宽度略收。
+                right = width * 0.86f;
+            }
+
+            string family = HasFamily("Impact") ? "Impact" : "Arial";
+            FontStyle weight = HasFamily("Impact") ? FontStyle.Regular : FontStyle.Bold;
+            using (StringFormat format = new StringFormat(StringFormat.GenericTypographic))
+            using (SolidBrush brush = new SolidBrush(Color.FromArgb(dim ? 170 : 255, color)))
+            {
+                format.Alignment = StringAlignment.Center;
+                format.LineAlignment = StringAlignment.Center;
+                format.FormatFlags |= StringFormatFlags.NoClip;
+
+                int best = Math.Max(6, (int)Math.Round(size * 0.62f));
+                for (int px = best; px >= 6; px--)
+                {
+                    using (Font probe = new Font(family, px, weight, GraphicsUnit.Pixel))
+                    {
+                        SizeF measured = graphics.MeasureString(text, probe, int.MaxValue, format);
+                        if (measured.Width > right)
+                        {
+                            continue;
+                        }
+                        graphics.DrawString(text, probe, brush,
+                            new RectangleF(left, 0f, right, size), format);
+                        break;
+                    }
+                }
+            }
+
+            if (charging)
+            {
+                DrawDeviceBolt(graphics, size, color, dim);
+            }
+        }
+
+        /// <summary>
+        /// 托盘紧凑图标：左边设备图形，右边一条竖直电量条。
+        /// 电量条按百分比伸缩，低电时用低电色，充电时换成闪电。
+        /// </summary>
+        private static Icon BuildDeviceCompact(int size, Color color, bool dim, bool charging,
+            DeviceCategory category, int percent)
+        {
+            using (Bitmap direct = new Bitmap(size, size, PixelFormat.Format32bppArgb))
+            {
+                using (Graphics graphics = Graphics.FromImage(direct))
+                {
+                    graphics.SmoothingMode = SmoothingMode.AntiAlias;
+                    graphics.PixelOffsetMode = PixelOffsetMode.Half;
+                    graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                    graphics.Clear(Color.Transparent);
+
+                    float barWidth = Math.Max(2f, (float)Math.Round(size * 0.19f));
+                    float glyphWidth = Math.Max(1f, size - barWidth - 1f);
+                    DrawDeviceGlyph(graphics, category,
+                        new RectangleF(0f, 0f, glyphWidth, size),
+                        Math.Max(8, (int)Math.Round(size * 0.82f)), color, dim);
+
+                    int alpha = dim ? 170 : 255;
+                    if (charging)
+                    {
+                        // 充电：电量条的位置改画闪电，表示正在补电。
+                        DrawGlyphString(graphics, "\uE945",
+                            new RectangleF(glyphWidth, 0f, size - glyphWidth, size),
+                            Math.Max(7, (int)Math.Round(size * 0.68f)), color, alpha);
+                    }
+                    else
+                    {
+                        // 电量条：底部对齐，高度随电量增减；0% 也留 2px，避免整条消失。
+                        float span = size - 2f;
+                        float height = (float)Math.Round(span * Math.Max(0, Math.Min(100, percent)) / 100f);
+                        if (height < 2f)
+                        {
+                            height = 2f;
+                        }
+                        Color barColor = percent <= 20 ? Theme.Red : color;
+                        using (SolidBrush brush = new SolidBrush(Color.FromArgb(alpha, barColor)))
+                        {
+                            graphics.FillRectangle(brush, size - barWidth, size - 1f - height, barWidth, height);
+                        }
+                    }
+                }
+                return FromBitmap(direct);
+            }
+        }
+
+        /// <summary>设备类别图形的统一绘制入口，字体按可用性逐级回落。</summary>
+        private static void DrawDeviceGlyph(Graphics graphics, DeviceCategory category,
+            RectangleF area, int fontPx, Color color, bool dim)
+        {
+            string glyph = DeviceGlyphFor(category);
+            if (string.IsNullOrEmpty(glyph))
+            {
+                return;
+            }
+            DrawGlyphString(graphics, glyph, area, fontPx, color, dim ? 170 : 255);
+        }
+
+        private static void DrawGlyphString(Graphics graphics, string glyph, RectangleF area,
+            int fontPx, Color color, int alpha)
+        {
+            string family = IconGlyphFamily();
+            if (family == null)
+            {
+                return;
+            }
+            using (Font font = new Font(family, fontPx, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (StringFormat format = new StringFormat(StringFormat.GenericTypographic))
+            using (SolidBrush brush = new SolidBrush(Color.FromArgb(alpha, color)))
+            {
+                format.Alignment = StringAlignment.Center;
+                format.LineAlignment = StringAlignment.Center;
+                format.FormatFlags |= StringFormatFlags.NoClip;
+                graphics.DrawString(glyph, font, brush, area, format);
+            }
+        }
+
+        /// <summary>系统可用的图标字体；三个都没有时返回 null，调用方跳过图形只画电量。</summary>
+        private static string IconGlyphFamily()
+        {
+            if (HasFamily("Segoe Fluent Icons")) { return "Segoe Fluent Icons"; }
+            if (HasFamily("Segoe MDL2 Assets")) { return "Segoe MDL2 Assets"; }
+            if (HasFamily("Segoe UI Symbol")) { return "Segoe UI Symbol"; }
+            return null;
+        }
+
+        /// <summary>设备类别对应的图标字形；未知类别用电池轮廓，表示"读不到/未识别"。</summary>
+        private static string DeviceGlyphFor(DeviceCategory category)
+        {
+            switch (category)
+            {
+                case DeviceCategory.Mouse: return "\uE962";
+                case DeviceCategory.Keyboard: return "\uE765";
+                case DeviceCategory.Headset: return "\uE7F6";
+                case DeviceCategory.Gamepad: return "\uE7FC";
+                default: return "\uE996";
+            }
+        }
+
+        /// <summary>充电标记：画在右上角，不压住左侧图形和右侧数字。</summary>
+        private static void DrawDeviceBolt(Graphics graphics, int size, Color color, bool dim)
+        {
+            float box = Math.Max(6f, size * 0.36f);
+            DrawGlyphString(graphics, "\uE945",
+                new RectangleF(size - box, 0f, box, box),
+                Math.Max(6, (int)Math.Round(box * 0.9f)), color, dim ? 170 : 255);
         }
 
         private static void DrawCategoryGlyphFont(Graphics graphics, int size, RectangleF area,
