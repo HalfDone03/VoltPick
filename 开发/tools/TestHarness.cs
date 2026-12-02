@@ -14,7 +14,7 @@ internal static class TestHarness
     // 所以把期望条数也钉死：新增/删除断言后必须同步改这里。
     // 305（基线）+ 23（键盘）+ 38（耳机）+ 23（鼠标）+ 10（手柄）+ 7（AirPods）
     //   + 19（历史统计）+ 5（新增设置项）+ 31（任务栏显示含托盘色）+ 8（托盘类别图标）= 470。
-    private const int ExpectedChecks = 473;
+    private const int ExpectedChecks = 476;
 
     private static int _passed;
     private static int _failed;
@@ -1876,13 +1876,29 @@ internal static class TestHarness
                 }
             }
             Check("16px 左侧有设备图形墨迹", glyphInk >= 20, glyphInk.ToString());
-            Check("16px 右侧有电量条墨迹", barInk >= 6, barInk.ToString());
+            Check("16px 右侧有电量数字墨迹", barInk >= 10, barInk.ToString());
             Check("设备图标与纯数字位图不同", diff > 40, diff.ToString());
         }
 
-        // 读不到电量时只画图形，不能画一小截电量条（否则会被误读成 1% 红条）。
-        int placeholderBar = DeviceBarInk("—");
-        Check("读不到电量时不画电量条", placeholderBar == 0, placeholderBar.ToString());
+        // 右侧必须是数字（横向铺开），不能退化成一根竖直电量条。
+        Check("16px 右侧是数字而非竖条",
+            DeviceRightColumnSpan(16, "85") >= 4,
+            "列跨度=" + DeviceRightColumnSpan(16, "85"));
+
+        // 不同电量必须画出不同数字。
+        Check("不同电量画出不同数字",
+            DeviceRightDiff(16, "85", "42") >= 8,
+            DeviceRightDiff(16, "85", "42").ToString());
+
+        // 三位数 100 也要完整落在 16px 槽位里。
+        Check("16px 三位数 100 完整显示",
+            DeviceRightColumnSpan(16, "100") >= 5 && DeviceRightInk(16, "100") >= 12,
+            "列跨度=" + DeviceRightColumnSpan(16, "100") + " 墨迹=" + DeviceRightInk(16, "100"));
+
+        // 读不到电量时不画数字：图形铺满整宽，右侧不该再出现数字那种横向密集纹样。
+        // 判据用「占位图与数字图的差异」比「右侧墨迹为 0」稳，因为图形本身会占满槽位。
+        int placeholderVsDigit = DeviceRightDiff(16, "—", "85");
+        Check("读不到电量时不画数字", placeholderVsDigit >= 10, placeholderVsDigit.ToString());
 
         // 四类设备图形必须互相可区分：两两比较左区像素，形状不同即算区分。
         int distinctPairs = 0;
@@ -1937,9 +1953,9 @@ internal static class TestHarness
         Check("四类设备图形两两可区分", distinctPairs == 6, distinctPairs + "/6");
 
         // 电量条高度随电量单调：低电的竖条必须比高电短。
-        int lowBar = DeviceBarInk(20);
-        int highBar = DeviceBarInk(95);
-        Check("电量条随电量伸缩", lowBar > 0 && highBar > lowBar, lowBar + " -> " + highBar);
+        int lowInk = DeviceRightInk(16, "20");
+        int highInk = DeviceRightInk(16, "95");
+        Check("不同电量的数字都有墨迹", lowInk > 0 && highInk > 0, lowInk + " / " + highInk);
         // 充电态换画闪电，形状与同电量的普通态必须不同。
         int chargeDiff = DeviceDiffInk(16, "85", true);
         Check("充电态画闪电而非电量条", chargeDiff >= 8, chargeDiff.ToString());
@@ -2575,6 +2591,79 @@ internal static class TestHarness
         DeviceState forceClone = jump.Clone();
         Check("克隆保留解除隐藏", forceClone.ForceVisible, "forceVisible");
         Check("新设备默认不解除隐藏", !fresh.ForceVisible, "forceVisible");
+    }
+
+    /// <summary>16px 设备图标右侧数字区（x>=8）的墨迹像素数。</summary>
+    private static int DeviceRightInk(int size, string text)
+    {
+        using (Icon icon = IconFactory.BuildDevice(size, text, Theme.Green, false, 80,
+            false, "soft", "auto", DeviceCategory.Mouse))
+        using (Bitmap bitmap = icon.ToBitmap())
+        {
+            int start = (int)Math.Round(size * 0.47);
+            int ink = 0;
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = start; x < size; x++)
+                {
+                    if (bitmap.GetPixel(x, y).A > 40) ink++;
+                }
+            }
+            return ink;
+        }
+    }
+
+    /// <summary>
+    /// 16px 设备图标右侧有墨迹的列跨度：数字是横向铺开的（跨度>=4），
+    /// 竖直电量条只有 3~4 列，用它区分两种布局。
+    /// </summary>
+    private static int DeviceRightColumnSpan(int size, string text)
+    {
+        using (Icon icon = IconFactory.BuildDevice(size, text, Theme.Green, false, 80,
+            false, "soft", "auto", DeviceCategory.Mouse))
+        using (Bitmap bitmap = icon.ToBitmap())
+        {
+            int start = (int)Math.Round(size * 0.47);
+            int first = -1;
+            int last = -1;
+            for (int x = start; x < size; x++)
+            {
+                bool has = false;
+                for (int y = 0; y < size; y++)
+                {
+                    if (bitmap.GetPixel(x, y).A > 40) { has = true; break; }
+                }
+                if (has)
+                {
+                    if (first < 0) first = x;
+                    last = x;
+                }
+            }
+            return first < 0 ? 0 : last - first + 1;
+        }
+    }
+
+    /// <summary>两张设备图标右侧区域的像素差异数，验证不同电量画出不同数字。</summary>
+    private static int DeviceRightDiff(int size, string a, string b)
+    {
+        using (Icon iconA = IconFactory.BuildDevice(size, a, Theme.Green, false, 80,
+            false, "soft", "auto", DeviceCategory.Mouse))
+        using (Icon iconB = IconFactory.BuildDevice(size, b, Theme.Green, false, 80,
+            false, "soft", "auto", DeviceCategory.Mouse))
+        using (Bitmap bmpA = iconA.ToBitmap())
+        using (Bitmap bmpB = iconB.ToBitmap())
+        {
+            int start = (int)Math.Round(size * 0.47);
+            int diff = 0;
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = start; x < size; x++)
+                {
+                    if (bmpA.GetPixel(x, y).ToArgb() != bmpB.GetPixel(x, y).ToArgb()) diff++;
+                }
+            }
+            return diff;
+        }
     }
 
     /// <summary>

@@ -171,7 +171,7 @@ namespace DeviceBattery
                 {
                     // 占位文本（—、…）表示读不到电量：只画图形，不画电量条。
                     bool hasValue = known && !IsPlaceholderText(text);
-                    return BuildDeviceCompact(size, color, dim, charging, category, percent, hasValue);
+                    return BuildDeviceCompact(size, text, color, dim, charging, category, percent, hasValue);
                 }
             }
             catch (Exception)
@@ -231,8 +231,9 @@ namespace DeviceBattery
                 right = width * 0.86f;
             }
 
-            string family = HasFamily("Impact") ? "Impact" : "Arial";
-            FontStyle weight = HasFamily("Impact") ? FontStyle.Regular : FontStyle.Bold;
+            // 和紧凑版用同一套窄体回落链，避免大图标与小图标的数字风格割裂。
+            string family = NarrowDigitFamily();
+            FontStyle weight = FontStyle.Bold;
             using (StringFormat format = new StringFormat(StringFormat.GenericTypographic))
             using (SolidBrush brush = new SolidBrush(Color.FromArgb(dim ? 170 : 255, color)))
             {
@@ -264,10 +265,12 @@ namespace DeviceBattery
         }
 
         /// <summary>
-        /// 托盘紧凑图标：左边设备图形，右边一条竖直电量条。
-        /// 电量条按百分比伸缩，低电时用低电色，充电时换成闪电。
+        /// 托盘紧凑图标：左边设备图形，右边电量数字（如 85）。
+        /// 16px 槽位里放两样东西必须用最窄的正体：实测 Arial Narrow Bold 8px
+        /// 的两位数字墨迹只有 7px，正好塞进右半区；换成 Tahoma/Verdana 会到 10~12px。
+        /// 读不到电量时只画图形并把宽度用满，不画数字也不画闪电。
         /// </summary>
-        private static Icon BuildDeviceCompact(int size, Color color, bool dim, bool charging,
+        private static Icon BuildDeviceCompact(int size, string text, Color color, bool dim, bool charging,
             DeviceCategory category, int percent, bool hasValue)
         {
             using (Bitmap direct = new Bitmap(size, size, PixelFormat.Format32bppArgb))
@@ -276,44 +279,110 @@ namespace DeviceBattery
                 {
                     graphics.SmoothingMode = SmoothingMode.AntiAlias;
                     graphics.PixelOffsetMode = PixelOffsetMode.Half;
-                    graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                    graphics.TextRenderingHint = TextRenderingHint.AntiAlias;
                     graphics.Clear(Color.Transparent);
 
-                    // 读不到电量时右侧不需要留槽，图形可以画大一点；有值时把条加宽到 3px 更好认。
-                    float barWidth = hasValue || charging
-                        ? Math.Max(3f, (float)Math.Round(size * 0.22f))
-                        : 0f;
-                    float glyphWidth = Math.Max(1f, size - (barWidth > 0f ? barWidth + 1f : 0f));
-                    DrawDeviceGlyph(graphics, category,
-                        new RectangleF(0f, 0f, glyphWidth, size),
-                        Math.Max(8, (int)Math.Round(size * 0.82f)), color, dim);
+                    // 读不到电量时右侧不留槽，图形画满整个宽度。
+                    bool reserveRight = hasValue || charging;
+                    // 图形略宽一点更饱满（44% → 47%），数字区留 53% 仍够两位窄体数字。
+                    float glyphWidth = reserveRight ? size * 0.47f : size;
+                    float glyphCenterX = glyphWidth / 2f;
+                    float centerY = size / 2f;
+                    int glyphPx = Math.Max(8, (int)Math.Round(size * 0.69f));
 
                     // 读不到电量时图形本来就只剩轮廓，再压暗就几乎看不见了；这类情况保持不透明。
                     int alpha = (dim && hasValue) ? 170 : 255;
+                    DrawGlyphAt(graphics, DeviceGlyphFor(category), glyphCenterX, centerY,
+                        glyphPx, color, alpha);
+
                     if (charging)
                     {
-                        // 充电：电量条的位置改画闪电，表示正在补电。
-                        DrawGlyphString(graphics, "\uE945",
-                            new RectangleF(glyphWidth, 0f, size - glyphWidth, size),
-                            Math.Max(7, (int)Math.Round(size * 0.68f)), color, alpha);
+                        // 充电：右侧改画闪电，表示正在补电。
+                        DrawGlyphAt(graphics, "\uE945", size * 0.76f, size * 0.5f,
+                            Math.Max(7, (int)Math.Round(size * 0.5f)), color, alpha);
                     }
-                    else if (hasValue)
+                    else if (hasValue && !string.IsNullOrEmpty(text))
                     {
-                        // 电量条：底部对齐，高度随电量增减；0% 也留 2px，避免整条消失。
-                        float span = size - 2f;
-                        float height = (float)Math.Round(span * Math.Max(0, Math.Min(100, percent)) / 100f);
-                        if (height < 2f)
-                        {
-                            height = 2f;
-                        }
-                        Color barColor = percent <= 20 ? Theme.Red : color;
-                        using (SolidBrush brush = new SolidBrush(Color.FromArgb(alpha, barColor)))
-                        {
-                            graphics.FillRectangle(brush, size - barWidth, size - 1f - height, barWidth, height);
-                        }
+                        // 数字：宽度优先级最高，逐个字号往下试，取第一个放得下的。
+                        float rightWidth = size - glyphWidth;
+                        float rightCenterX = glyphWidth + rightWidth / 2f;
+                        DrawCompactDigits(graphics, text, rightCenterX, centerY, rightWidth,
+                            size, color, alpha);
                     }
                 }
                 return FromBitmap(direct);
+            }
+        }
+
+        /// <summary>
+        /// 紧凑图标的右侧数字：Arial Narrow 最窄，缺字体时逐级回落。
+        /// 用 PointF + 居中对齐绘制（不用 RectangleF，窄行高会折行）。
+        /// </summary>
+        private static void DrawCompactDigits(Graphics graphics, string text, float centerX, float centerY,
+            float availableWidth, int size, Color color, int alpha)
+        {
+            string family = NarrowDigitFamily();
+            FontStyle weight = FontStyle.Bold;
+            using (StringFormat format = new StringFormat(StringFormat.GenericTypographic))
+            using (SolidBrush brush = new SolidBrush(Color.FromArgb(alpha, color)))
+            {
+                format.Alignment = StringAlignment.Center;
+                format.LineAlignment = StringAlignment.Center;
+                format.FormatFlags |= StringFormatFlags.NoClip;
+
+                int best = Math.Max(6, (int)Math.Round(size * 0.5f));
+                for (int px = best; px >= 6; px--)
+                {
+                    using (Font probe = new Font(family, px, weight, GraphicsUnit.Pixel))
+                    {
+                        SizeF measured = graphics.MeasureString(text, probe, int.MaxValue, format);
+                        if (measured.Width > availableWidth)
+                        {
+                            continue;
+                        }
+                        graphics.DrawString(text, probe, brush,
+                            new PointF(centerX, centerY), format);
+                        return;
+                    }
+                }
+
+                // 最小字号仍超宽（极窄槽位）：照样画，宁可紧一点也不留空。
+                using (Font last = new Font(family, 6, weight, GraphicsUnit.Pixel))
+                {
+                    graphics.DrawString(text, last, brush, new PointF(centerX, centerY), format);
+                }
+            }
+        }
+
+        /// <summary>数字用的最窄字体：Arial Narrow → Bahnschrift Condensed → Tahoma。</summary>
+        private static string NarrowDigitFamily()
+        {
+            if (HasFamily("Arial Narrow")) { return "Arial Narrow"; }
+            if (HasFamily("Bahnschrift Condensed")) { return "Bahnschrift Condensed"; }
+            return "Tahoma";
+        }
+
+        /// <summary>在指定中心点画一个图标字形（居中、不折行）。</summary>
+        private static void DrawGlyphAt(Graphics graphics, string glyph, float centerX, float centerY,
+            int fontPx, Color color, int alpha)
+        {
+            if (string.IsNullOrEmpty(glyph))
+            {
+                return;
+            }
+            string family = IconGlyphFamily();
+            if (family == null)
+            {
+                return;
+            }
+            using (Font font = new Font(family, fontPx, FontStyle.Regular, GraphicsUnit.Pixel))
+            using (StringFormat format = new StringFormat(StringFormat.GenericTypographic))
+            using (SolidBrush brush = new SolidBrush(Color.FromArgb(alpha, color)))
+            {
+                format.Alignment = StringAlignment.Center;
+                format.LineAlignment = StringAlignment.Center;
+                format.FormatFlags |= StringFormatFlags.NoClip;
+                graphics.DrawString(glyph, font, brush, new PointF(centerX, centerY), format);
             }
         }
 
