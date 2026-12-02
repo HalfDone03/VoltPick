@@ -169,7 +169,9 @@ namespace DeviceBattery
                 }
                 if (size >= 14)
                 {
-                    return BuildDeviceCompact(size, color, dim, charging, category, percent);
+                    // 占位文本（—、…）表示读不到电量：只画图形，不画电量条。
+                    bool hasValue = known && !IsPlaceholderText(text);
+                    return BuildDeviceCompact(size, color, dim, charging, category, percent, hasValue);
                 }
             }
             catch (Exception)
@@ -266,7 +268,7 @@ namespace DeviceBattery
         /// 电量条按百分比伸缩，低电时用低电色，充电时换成闪电。
         /// </summary>
         private static Icon BuildDeviceCompact(int size, Color color, bool dim, bool charging,
-            DeviceCategory category, int percent)
+            DeviceCategory category, int percent, bool hasValue)
         {
             using (Bitmap direct = new Bitmap(size, size, PixelFormat.Format32bppArgb))
             {
@@ -277,13 +279,17 @@ namespace DeviceBattery
                     graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                     graphics.Clear(Color.Transparent);
 
-                    float barWidth = Math.Max(2f, (float)Math.Round(size * 0.19f));
-                    float glyphWidth = Math.Max(1f, size - barWidth - 1f);
+                    // 读不到电量时右侧不需要留槽，图形可以画大一点；有值时把条加宽到 3px 更好认。
+                    float barWidth = hasValue || charging
+                        ? Math.Max(3f, (float)Math.Round(size * 0.22f))
+                        : 0f;
+                    float glyphWidth = Math.Max(1f, size - (barWidth > 0f ? barWidth + 1f : 0f));
                     DrawDeviceGlyph(graphics, category,
                         new RectangleF(0f, 0f, glyphWidth, size),
                         Math.Max(8, (int)Math.Round(size * 0.82f)), color, dim);
 
-                    int alpha = dim ? 170 : 255;
+                    // 读不到电量时图形本来就只剩轮廓，再压暗就几乎看不见了；这类情况保持不透明。
+                    int alpha = (dim && hasValue) ? 170 : 255;
                     if (charging)
                     {
                         // 充电：电量条的位置改画闪电，表示正在补电。
@@ -291,7 +297,7 @@ namespace DeviceBattery
                             new RectangleF(glyphWidth, 0f, size - glyphWidth, size),
                             Math.Max(7, (int)Math.Round(size * 0.68f)), color, alpha);
                     }
-                    else
+                    else if (hasValue)
                     {
                         // 电量条：底部对齐，高度随电量增减；0% 也留 2px，避免整条消失。
                         float span = size - 2f;

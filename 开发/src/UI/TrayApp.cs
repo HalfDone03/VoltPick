@@ -382,8 +382,11 @@ namespace DeviceBattery
                 }
             }
 
-            SetIconFor(_tray, text, color, dim, charging,
-                primary == null ? DeviceCategory.Unknown : primary.Category);
+            // 读不到电量时仍保留设备类别：否则图标只剩一个电池轮廓，看不出是哪类设备。
+            DeviceCategory trayCategory = primary != null
+                ? primary.Category
+                : FallbackCategory();
+            SetIconFor(_tray, text, color, dim, charging, trayCategory);
             _tray.Text = Clip(tooltip, 63);
         }
 
@@ -469,6 +472,41 @@ namespace DeviceBattery
         {
             return TrayDeviceSelector.Choose(_snapshot, AppSettings.Current.TrayDeviceId,
                 AppSettings.Current.IconDevice);
+        }
+
+        /// <summary>
+        /// 聚合图标读不到电量时用哪类设备的图形：取第一台已连接设备的类别。
+        /// 全都未知时返回 Unknown，由图标层画电池轮廓兜底。
+        /// </summary>
+        private DeviceCategory FallbackCategory()
+        {
+            try
+            {
+                // 不能用 ConnectedDevices：它只返回"可显示"的设备，
+                // 而读不到电量正是被过滤掉的那批，这里要的恰恰是它们。
+                if (_snapshot != null)
+                {
+                    for (int i = 0; i < _snapshot.Devices.Count; i++)
+                    {
+                        if (_snapshot.Devices[i].Category != DeviceCategory.Unknown)
+                        {
+                            return _snapshot.Devices[i].Category;
+                        }
+                    }
+                }
+                List<DeviceState> connected = DeviceVisibility.ConnectedDevices(_snapshot);
+                for (int i = 0; i < connected.Count; i++)
+                {
+                    if (connected[i].Category != DeviceCategory.Unknown)
+                    {
+                        return connected[i].Category;
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+            return DeviceCategory.Unknown;
         }
 
         private int HiddenDeviceCount()

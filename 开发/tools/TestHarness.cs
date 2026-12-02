@@ -14,7 +14,7 @@ internal static class TestHarness
     // 所以把期望条数也钉死：新增/删除断言后必须同步改这里。
     // 305（基线）+ 23（键盘）+ 38（耳机）+ 23（鼠标）+ 10（手柄）+ 7（AirPods）
     //   + 19（历史统计）+ 5（新增设置项）+ 31（任务栏显示含托盘色）+ 8（托盘类别图标）= 470。
-    private const int ExpectedChecks = 472;
+    private const int ExpectedChecks = 473;
 
     private static int _passed;
     private static int _failed;
@@ -1880,6 +1880,10 @@ internal static class TestHarness
             Check("设备图标与纯数字位图不同", diff > 40, diff.ToString());
         }
 
+        // 读不到电量时只画图形，不能画一小截电量条（否则会被误读成 1% 红条）。
+        int placeholderBar = DeviceBarInk("—");
+        Check("读不到电量时不画电量条", placeholderBar == 0, placeholderBar.ToString());
+
         // 四类设备图形必须互相可区分：两两比较左区像素，形状不同即算区分。
         int distinctPairs = 0;
         int glyphOk = 0;
@@ -2579,7 +2583,13 @@ internal static class TestHarness
     /// </summary>
     private static int DeviceBarInk(int percent)
     {
-        using (Icon icon = IconFactory.BuildDevice(16, percent.ToString(), Theme.Green, false, 80,
+        return DeviceBarInk(percent.ToString());
+    }
+
+    /// <summary>同上，直接给文本（用于传占位符 "—" 验证不画电量条）。</summary>
+    private static int DeviceBarInk(string text)
+    {
+        using (Icon icon = IconFactory.BuildDevice(16, text, Theme.Green, false, 80,
             false, "soft", "auto", DeviceCategory.Mouse))
         using (Bitmap bitmap = icon.ToBitmap())
         {
