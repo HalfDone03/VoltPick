@@ -63,9 +63,11 @@ namespace DeviceBattery
                     // 内容高度交给 EnsureWindowHeight 撑开窗口，装不下时只往上长、不出现原生滚动条。
                     page.AutoScroll = false;
                 }
-                // 窗口按「当前页内容」定高：常规页内容少就开个小窗口，
-                // 不为了最长页把窗口撑得很大；切到长页时窗口长高，超屏部分页内滚动。
-                EnsureWindowHeight(currentHeight > 0 ? currentHeight : tallest, pageHeight, f, side);
+                // 窗口按「所有页里最高的一页」定高，而不是当前页：
+                // 之前按当前页会让"通知 → 设备"这种落差 225px 的切换出现窗口猛跳，
+                // 页面内容也跟着先按矮视口排一遍再重排，看着像闪屏。
+                // 取最大值的代价是短页底部有空白，但切页完全不动，观感稳定得多。
+                EnsureWindowHeight(tallest > 0 ? tallest : currentHeight, pageHeight, f, side);
                 // 窗口高度稳定后，用共享视口统一设置所有页的滚动容器。
                 SizeAllScrollHosts(f, side);
                 UpdateNextRead();
@@ -223,7 +225,18 @@ namespace DeviceBattery
                 heights[s] = sections[s].ApplyLayout(width, f, labelColumn);
             }
 
+            // 先按基准高度算出「内容固有高度」：这个值用来定窗口大小，必须在
+            // 设备页把列表撑满可视区之前算好，否则"窗口越高 → 列表越高 → 窗口更高"
+            // 会一轮轮追涨。
+            int intrinsic = UiScale.Scale(8, f);
+            for (int s = 0; s < count; s++)
+            {
+                intrinsic += heights[s] + (s > 0 ? gap : 0);
+            }
+            intrinsic += UiScale.Scale(12, f);
+
             // 设备页：可视区有剩余时把列表拉高填满；上限 520，超出部分照常滚动。
+            // 只在控件层面生效，不改变上面算好的 intrinsic。
             if (pageIndex == 3 && _deviceList != null && count > 0)
             {
                 int used = top;
@@ -237,13 +250,6 @@ namespace DeviceBattery
                     heights[0] = sections[0].ApplyLayout(width, f, labelColumn);
                 }
             }
-
-            int intrinsic = UiScale.Scale(8, f);
-            for (int s = 0; s < count; s++)
-            {
-                intrinsic += heights[s] + (s > 0 ? gap : 0);
-            }
-            intrinsic += UiScale.Scale(12, f);
 
             if (_pageContent != null && pageIndex < _pageContent.Length && _pageContent[pageIndex] != null)
             {
