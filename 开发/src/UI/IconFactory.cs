@@ -232,7 +232,7 @@ namespace DeviceBattery
             }
 
             // 和紧凑版用同一套窄体回落链，避免大图标与小图标的数字风格割裂。
-            string family = NarrowDigitFamily();
+            string family = DigitTextFamily();
             FontStyle weight = FontStyle.Bold;
             using (StringFormat format = new StringFormat(StringFormat.GenericTypographic))
             using (SolidBrush brush = new SolidBrush(Color.FromArgb(dim ? 170 : 255, color)))
@@ -265,125 +265,257 @@ namespace DeviceBattery
         }
 
         /// <summary>
-        /// 托盘紧凑图标：左边设备图形，右边电量数字（如 85）。
-        /// 16px 槽位里放两样东西必须用最窄的正体：实测 Arial Narrow Bold 8px
-        /// 的两位数字墨迹只有 7px，正好塞进右半区；换成 Tahoma/Verdana 会到 10~12px。
-        /// 读不到电量时只画图形并把宽度用满，不画数字也不画闪电。
+        /// 一个字形渲染出来的 alpha 遮罩，带墨迹包围盒。
+        /// 照参考项目（Wireless-Device-Battery-Monitor）的做法：先把每块内容渲染成遮罩，
+        /// 再按「宽度累加 + 各自垂直居中」拼成一行，最后一次性贴到画布上。
+        /// 这样字形不会被画布边缘裁掉，抗锯齿也一致。
         /// </summary>
-        private static Icon BuildDeviceCompact(int size, string text, Color color, bool dim, bool charging,
-            DeviceCategory category, int percent, bool hasValue)
+        private sealed class GlyphMask : IDisposable
         {
-            using (Bitmap direct = new Bitmap(size, size, PixelFormat.Format32bppArgb))
+            public Bitmap Bitmap;
+            /// <summary>墨迹包围盒（相对遮罩左上角）。</summary>
+            public Rectangle Ink;
+
+            public int Width
             {
-                using (Graphics graphics = Graphics.FromImage(direct))
+                get { return Ink.Width; }
+            }
+
+            public int Height
+            {
+                get { return Ink.Height; }
+            }
+
+            public void Dispose()
+            {
+                if (Bitmap != null)
                 {
-                    graphics.SmoothingMode = SmoothingMode.AntiAlias;
-                    graphics.PixelOffsetMode = PixelOffsetMode.Half;
-                    graphics.TextRenderingHint = TextRenderingHint.AntiAlias;
-                    graphics.Clear(Color.Transparent);
-
-                    // 读不到电量时右侧不留槽，图形画满整个宽度。
-                    bool reserveRight = hasValue || charging;
-                    // 图形略宽一点更饱满（44% → 47%），数字区留 53% 仍够两位窄体数字。
-                    float glyphWidth = reserveRight ? size * 0.47f : size;
-                    float glyphCenterX = glyphWidth / 2f;
-                    float centerY = size / 2f;
-                    int glyphPx = Math.Max(8, (int)Math.Round(size * 0.69f));
-
-                    // 读不到电量时图形本来就只剩轮廓，再压暗就几乎看不见了；这类情况保持不透明。
-                    int alpha = (dim && hasValue) ? 170 : 255;
-                    DrawGlyphAt(graphics, DeviceGlyphFor(category), glyphCenterX, centerY,
-                        glyphPx, color, alpha);
-
-                    if (charging)
-                    {
-                        // 充电：右侧改画闪电，表示正在补电。
-                        DrawGlyphAt(graphics, "\uE945", size * 0.76f, size * 0.5f,
-                            Math.Max(7, (int)Math.Round(size * 0.5f)), color, alpha);
-                    }
-                    else if (hasValue && !string.IsNullOrEmpty(text))
-                    {
-                        // 数字：宽度优先级最高，逐个字号往下试，取第一个放得下的。
-                        float rightWidth = size - glyphWidth;
-                        float rightCenterX = glyphWidth + rightWidth / 2f;
-                        DrawCompactDigits(graphics, text, rightCenterX, centerY, rightWidth,
-                            size, color, alpha);
-                    }
+                    Bitmap.Dispose();
+                    Bitmap = null;
                 }
-                return FromBitmap(direct);
             }
         }
 
         /// <summary>
-        /// 紧凑图标的右侧数字：Arial Narrow 最窄，缺字体时逐级回落。
-        /// 用 PointF + 居中对齐绘制（不用 RectangleF，窄行高会折行）。
+        /// 把一段文字渲染成遮罩：先画到足够大的临时位图（字形的行高/溢出都不裁），
+        /// 再裁到墨迹包围盒。字号超画布时 GDI+ 会整张空白，这里靠留足空间规避。
         /// </summary>
-        private static void DrawCompactDigits(Graphics graphics, string text, float centerX, float centerY,
-            float availableWidth, int size, Color color, int alpha)
+        private static GlyphMask RenderMask(string text, string family, FontStyle weight,
+            int pixelSize, bool dim)
         {
-            string family = NarrowDigitFamily();
-            FontStyle weight = FontStyle.Bold;
-            using (StringFormat format = new StringFormat(StringFormat.GenericTypographic))
-            using (SolidBrush brush = new SolidBrush(Color.FromArgb(alpha, color)))
+            int pad = Math.Max(8, pixelSize);
+            int canvas = pixelSize * 3 + pad * 2;
+            Bitmap layer = new Bitmap(canvas, canvas, PixelFormat.Format32bppArgb);
+            try
             {
-                format.Alignment = StringAlignment.Center;
-                format.LineAlignment = StringAlignment.Center;
-                format.FormatFlags |= StringFormatFlags.NoClip;
-
-                int best = Math.Max(6, (int)Math.Round(size * 0.5f));
-                for (int px = best; px >= 6; px--)
+                using (Graphics g = Graphics.FromImage(layer))
                 {
-                    using (Font probe = new Font(family, px, weight, GraphicsUnit.Pixel))
+                    g.SmoothingMode = SmoothingMode.AntiAlias;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    g.TextRenderingHint = TextRenderingHint.AntiAlias;
+                    g.Clear(Color.Transparent);
+                    using (Font font = new Font(family, pixelSize, weight, GraphicsUnit.Pixel))
+                    using (StringFormat format = new StringFormat(StringFormat.GenericTypographic))
+                    using (SolidBrush brush = new SolidBrush(Color.FromArgb(dim ? 170 : 255, Color.White)))
                     {
-                        SizeF measured = graphics.MeasureString(text, probe, int.MaxValue, format);
-                        if (measured.Width > availableWidth)
-                        {
-                            continue;
-                        }
-                        graphics.DrawString(text, probe, brush,
-                            new PointF(centerX, centerY), format);
-                        return;
+                        format.Alignment = StringAlignment.Center;
+                        format.LineAlignment = StringAlignment.Center;
+                        format.FormatFlags |= StringFormatFlags.NoClip;
+                        g.DrawString(text, font, brush,
+                            new RectangleF(0, 0, canvas, canvas), format);
                     }
                 }
 
-                // 最小字号仍超宽（极窄槽位）：照样画，宁可紧一点也不留空。
-                using (Font last = new Font(family, 6, weight, GraphicsUnit.Pixel))
+                Rectangle ink = InkBounds(layer);
+                if (ink.Width <= 0 || ink.Height <= 0)
                 {
-                    graphics.DrawString(text, last, brush, new PointF(centerX, centerY), format);
+                    layer.Dispose();
+                    return null;
+                }
+
+                Bitmap cropped = new Bitmap(ink.Width, ink.Height, PixelFormat.Format32bppArgb);
+                using (Graphics g = Graphics.FromImage(cropped))
+                {
+                    g.DrawImage(layer, new Rectangle(0, 0, ink.Width, ink.Height), ink, GraphicsUnit.Pixel);
+                }
+                layer.Dispose();
+                return new GlyphMask { Bitmap = cropped, Ink = new Rectangle(0, 0, ink.Width, ink.Height) };
+            }
+            catch (Exception)
+            {
+                layer.Dispose();
+                return null;
+            }
+        }
+
+        /// <summary>遮罩里 alpha 超过阈值的包围盒。</summary>
+        private static Rectangle InkBounds(Bitmap bitmap)
+        {
+            int minX = int.MaxValue, minY = int.MaxValue, maxX = -1, maxY = -1;
+            for (int y = 0; y < bitmap.Height; y++)
+            {
+                for (int x = 0; x < bitmap.Width; x++)
+                {
+                    if (bitmap.GetPixel(x, y).A > 24)
+                    {
+                        if (x < minX) minX = x;
+                        if (y < minY) minY = y;
+                        if (x > maxX) maxX = x;
+                        if (y > maxY) maxY = y;
+                    }
                 }
             }
+            return maxX < 0 ? Rectangle.Empty
+                : new Rectangle(minX, minY, maxX - minX + 1, maxY - minY + 1);
         }
 
-        /// <summary>数字用的最窄字体：Arial Narrow → Bahnschrift Condensed → Tahoma。</summary>
-        private static string NarrowDigitFamily()
+        /// <summary>
+        /// 托盘紧凑图标：设备图形 + 电量数字并排。
+        /// 参数取自参考项目（图标 16px / 数字 13px / 间距 5px），按 16px 槽位等比缩：
+        /// 图标 10px、间距 2px、数字 11px。数字用正常字体（Segoe UI 半粗），
+        /// 不用窄体压缩——那样笔画会细到和图标不匹配。
+        /// </summary>
+        private static Icon BuildDeviceCompact(int size, string text, Color color, bool dim, bool charging,
+            DeviceCategory category, int percent, bool hasValue)
         {
-            if (HasFamily("Arial Narrow")) { return "Arial Narrow"; }
-            if (HasFamily("Bahnschrift Condensed")) { return "Bahnschrift Condensed"; }
+            float scale = size / 16f;
+            // 参考项目图标 16px / 数字 13px（比例 1.23）。16px 槽位按同比例缩：
+            // 图标 12px、数字 10px，图标略大让图形更饱满。
+            int iconPx = Math.Max(8, (int)Math.Round(12f * scale));
+            int gap = Math.Max(1, (int)Math.Round(1f * scale));
+            int digitPx = Math.Max(7, (int)Math.Round(10f * scale));
+
+            GlyphMask icon = null;
+            GlyphMask digits = null;
+            GlyphMask bolt = null;
+            try
+            {
+                string glyphText = DeviceGlyphFor(category);
+                if (!string.IsNullOrEmpty(glyphText))
+                {
+                    icon = RenderMask(glyphText, IconGlyphFamily() ?? "Segoe UI Symbol",
+                        FontStyle.Regular, iconPx, dim);
+                }
+
+                bool wantsDigits = hasValue && !string.IsNullOrEmpty(text);
+                if (wantsDigits)
+                {
+                    // 三位数字号降一档，避免挤掉图标。
+                    int px = text.Length >= 3 ? Math.Max(7, digitPx - 1) : digitPx;
+                    digits = RenderMask(text, DigitTextFamily(), FontStyle.Bold, px, dim);
+                }
+                if (charging)
+                {
+                    // 照参考项目：数字后面再跟一个闪电，而不是拿闪电替换数字。
+                    bolt = RenderMask("\uE945", IconGlyphFamily() ?? "Segoe UI Symbol",
+                        FontStyle.Regular, Math.Max(6, (int)Math.Round(8f * scale)), dim);
+                }
+
+                // 横向累加宽度，逐块按墨迹高度垂直居中。
+                // 放不下时按「图标+数字+闪电 → 图标+数字 → 图标」降级，
+                // 宁可少画一块也不要三样挤在一起互相压。
+                int totalWidth = MeasureRow(icon, digits, bolt, gap);
+                if (totalWidth > size && bolt != null)
+                {
+                    bolt.Dispose();
+                    bolt = null;
+                    totalWidth = MeasureRow(icon, digits, null, gap);
+                }
+                if (totalWidth > size && icon != null && digits != null)
+                {
+                    // 数字是主要信息，保留数字、缩小图标。
+                    icon.Dispose();
+                    icon = RenderMask(DeviceGlyphFor(category), IconGlyphFamily() ?? "Segoe UI Symbol",
+                        FontStyle.Regular, Math.Max(5, iconPx - 3), dim);
+                    totalWidth = MeasureRow(icon, digits, null, gap);
+                }
+                if (totalWidth <= 0)
+                {
+                    return BuildDigits(size, text, color, dim, 80, charging, "soft", null);
+                }
+
+                using (Bitmap direct = new Bitmap(size, size, PixelFormat.Format32bppArgb))
+                {
+                    using (Graphics g = Graphics.FromImage(direct))
+                    {
+                        g.SmoothingMode = SmoothingMode.AntiAlias;
+                        g.PixelOffsetMode = PixelOffsetMode.Half;
+                        g.Clear(Color.Transparent);
+
+                        // 整行居中；超出槽位时左右各裁掉一点（保持视觉居中）。
+                        int x = (size - totalWidth) / 2;
+                        Color iconColor = dim ? Theme.Alpha(color, 200) : color;
+                        if (icon != null)
+                        {
+                            DrawMask(g, icon, x, (size - icon.Height) / 2, iconColor);
+                            x += icon.Width + gap;
+                        }
+                        if (digits != null)
+                        {
+                            // 低电量数字变红，和参考项目一致。
+                            Color digitColor = percent <= 20 ? Theme.Red : color;
+                            if (dim) digitColor = Theme.Alpha(digitColor, 200);
+                            DrawMask(g, digits, x, (size - digits.Height) / 2, digitColor);
+                            x += digits.Width + 1;
+                        }
+                        if (bolt != null)
+                        {
+                            // 充电闪电用主题的充电色，和参考项目一致。
+                            DrawMask(g, bolt, x, (size - bolt.Height) / 2, Theme.Charging);
+                        }
+                    }
+                    return FromBitmap(direct);
+                }
+            }
+            catch (Exception)
+            {
+                return BuildDigits(size, text, color, dim, 80, charging, "soft", null);
+            }
+            finally
+            {
+                if (icon != null) icon.Bitmap.Dispose();
+                if (digits != null) digits.Bitmap.Dispose();
+                if (bolt != null) bolt.Bitmap.Dispose();
+            }
+        }
+
+        /// <summary>一行遮罩的总宽度（图标 + 间距 + 数字 + 间距 + 闪电）。</summary>
+        private static int MeasureRow(GlyphMask icon, GlyphMask digits, GlyphMask bolt, int gap)
+        {
+            int width = 0;
+            if (icon != null) width += icon.Width;
+            if (digits != null) width += (icon != null ? gap : 0) + digits.Width;
+            if (bolt != null) width += (digits != null ? 1 : (icon != null ? gap : 0)) + bolt.Width;
+            return width;
+        }
+
+        /// <summary>把遮罩按指定颜色画到目标画布（遮罩用白色渲染，这里上色）。</summary>
+        private static void DrawMask(Graphics g, GlyphMask mask, int x, int y, Color color)
+        {
+            using (ImageAttributes attributes = new ImageAttributes())
+            {
+                ColorMatrix matrix = new ColorMatrix(new float[][]
+                {
+                    new float[] { 0, 0, 0, 0, 0 },
+                    new float[] { 0, 0, 0, 0, 0 },
+                    new float[] { 0, 0, 0, 0, 0 },
+                    new float[] { 0, 0, 0, 1, 0 },
+                    new float[] { color.R / 255f, color.G / 255f, color.B / 255f, 0, 1 }
+                });
+                attributes.SetColorMatrix(matrix, ColorMatrixFlag.Default, ColorAdjustType.Bitmap);
+                g.DrawImage(mask.Bitmap,
+                    new Rectangle(x, y, mask.Bitmap.Width, mask.Bitmap.Height),
+                    0, 0, mask.Bitmap.Width, mask.Bitmap.Height,
+                    GraphicsUnit.Pixel, attributes);
+            }
+        }
+
+        /// <summary>数字用正常字体：Segoe UI 半粗，缺字体退回 Segoe UI 粗体 / Tahoma。</summary>
+        private static string DigitTextFamily()
+        {
+            if (HasFamily("Segoe UI Semibold")) { return "Segoe UI Semibold"; }
+            if (HasFamily("Segoe UI")) { return "Segoe UI"; }
             return "Tahoma";
-        }
-
-        /// <summary>在指定中心点画一个图标字形（居中、不折行）。</summary>
-        private static void DrawGlyphAt(Graphics graphics, string glyph, float centerX, float centerY,
-            int fontPx, Color color, int alpha)
-        {
-            if (string.IsNullOrEmpty(glyph))
-            {
-                return;
-            }
-            string family = IconGlyphFamily();
-            if (family == null)
-            {
-                return;
-            }
-            using (Font font = new Font(family, fontPx, FontStyle.Regular, GraphicsUnit.Pixel))
-            using (StringFormat format = new StringFormat(StringFormat.GenericTypographic))
-            using (SolidBrush brush = new SolidBrush(Color.FromArgb(alpha, color)))
-            {
-                format.Alignment = StringAlignment.Center;
-                format.LineAlignment = StringAlignment.Center;
-                format.FormatFlags |= StringFormatFlags.NoClip;
-                graphics.DrawString(glyph, font, brush, new PointF(centerX, centerY), format);
-            }
         }
 
         /// <summary>设备类别图形的统一绘制入口，字体按可用性逐级回落。</summary>
