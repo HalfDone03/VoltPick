@@ -1977,11 +1977,12 @@ internal static class TestHarness
         }
 
         // 图标内容设置：默认 device，非法值回落 device，digits 可正确读写。
-        Check("图标内容设置默认与回落",
-            AppSettings.NormalizeIconLayout(null) == "device" &&
-            AppSettings.NormalizeIconLayout("bogus") == "device" &&
-            AppSettings.NormalizeIconLayout("digits") == "digits",
-            AppSettings.NormalizeIconLayout(null) + "/" + AppSettings.NormalizeIconLayout("digits"));
+        // 默认回到纯数字：用户明确不要"图形 + 数字"。
+        Check("图标内容默认纯数字且非法值回落",
+            AppSettings.NormalizeIconLayout(null) == "digits" &&
+            AppSettings.NormalizeIconLayout("bogus") == "digits" &&
+            AppSettings.NormalizeIconLayout("device") == "device",
+            AppSettings.NormalizeIconLayout(null) + "/" + AppSettings.NormalizeIconLayout("device"));
 
         // 托盘图标状态色：显式固定色优先，自动配色才按低电/充电/满电分级。
         bool savedAutoColor = AppSettings.Current.AutoColor;
