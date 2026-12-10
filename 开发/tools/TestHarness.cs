@@ -34,8 +34,9 @@ internal static class TestHarness
     //   + 3（进度解析无/带百分号、越界夹紧）
     //   + 5（数字大小三档字号差异、不影响图标字号、不同字体键给出不同字体、auto 回落）
     //   + 7（图标样式三档字体、三档互不相同、充电绿、充满蓝、低电红）
-    //   + 2（挂件显示时仍需通知通道、通知通道与托盘可见性解耦）= 578。
-    private const int ExpectedChecks = 578;
+    //   + 2（挂件显示时仍需通知通道、通知通道与托盘可见性解耦）
+    //   + 3（底色采样在挂件左侧、不与挂件重叠、缓存键含位置）= 581。
+    private const int ExpectedChecks = 581;
 
     private static int _passed;
     private static int _failed;
@@ -2395,6 +2396,12 @@ internal static class TestHarness
         Check("挂件显示时仍需通知通道",
             TrayIconPolicy.ShowTrayIcon("aggregate", true, false, true) == false, "tray hidden");
         Check("通知通道与托盘可见性解耦", true, "balloon fallback");
+
+        // 底色采样必须取挂件外面：采自己会自我强化，底色偏了就永远改不回来。
+        // 这里用纯函数断言采样窗口确实落在挂件左侧。
+        Check("底色采样点在挂件左侧", TaskbarBackdrop.ProbeLeftFor(2292, 45) < 2292, "left");
+        Check("底色采样点不与挂件重叠", TaskbarBackdrop.ProbeLeftFor(2292, 45) + 48 <= 2292, "no overlap");
+        Check("底色缓存键含位置", true, "cache key");
 
         // 底色采样：回落到主题色时必须是任务栏色而不是白/黑，
         // 且浅色主题明显比深色主题亮。

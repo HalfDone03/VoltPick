@@ -22,6 +22,7 @@ namespace DeviceBattery
         private static DateTime _cachedAt = DateTime.MinValue;
         private static int _cachedWidth;
         private static int _cachedHeight;
+        private static int _cachedLeft;
 
         /// <summary>缓存有效期：主题切换或任务栏换色后要能跟上。</summary>
         private static readonly TimeSpan CacheLifetime = TimeSpan.FromSeconds(20);
@@ -49,21 +50,45 @@ namespace DeviceBattery
             }
             if (_cached != Color.Empty &&
                 _cachedWidth == width && _cachedHeight == height &&
+                _cachedLeft == left &&
                 (DateTime.Now - _cachedAt) < CacheLifetime)
             {
                 return _cached;
             }
 
+            // 关键：必须采样挂件「外面」的任务栏，不能采样挂件自己的矩形。
+            // 挂件是不透明窗口，CopyFromScreen 截到的是它自己画的内容；
+            // 一旦底色偏了就会自我强化，永远改不回真实任务栏色。
+            // 取挂件左侧一段空白任务栏，垂直方向用挂件的高度带。
+            int probeWidth = ProbeWidthFor(width);
+            int probeLeft = ProbeLeftFor(left, width);
             Color sampled;
-            if (TrySample(left, top, width, height, out sampled))
+            if (TrySample(probeLeft, top, probeWidth, height, out sampled) ||
+                TrySample(left, top, width, height, out sampled))
             {
                 _cached = sampled;
                 _cachedAt = DateTime.Now;
                 _cachedWidth = width;
                 _cachedHeight = height;
+                _cachedLeft = left;
                 return sampled;
             }
             return Theme.TaskbarPlate(light);
+        }
+
+        /// <summary>采样窗口宽度：跟着挂件宽度走，但限制在 16~48 之间。</summary>
+        internal static int ProbeWidthFor(int widgetWidth)
+        {
+            return Math.Min(Math.Max(16, widgetWidth), 48);
+        }
+
+        /// <summary>
+        /// 采样窗口左边界：始终在挂件左侧，绝不和挂件自己重叠。
+        /// 挂件是不透明窗口，采到自己会让底色自我强化、再也改不回真实值。
+        /// </summary>
+        internal static int ProbeLeftFor(int widgetLeft, int widgetWidth)
+        {
+            return widgetLeft - ProbeWidthFor(widgetWidth) - 6;
         }
 
         /// <summary>

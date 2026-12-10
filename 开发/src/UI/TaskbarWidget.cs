@@ -234,6 +234,17 @@ namespace DeviceBattery
             }
             int screenX = trayRect.Left - _width - 10 + AppSettings.Current.TaskbarOffsetX;
             int screenY = trayRect.Top + (trayRect.Bottom - trayRect.Top - _height) / 2;
+            // 任务栏设为「自动隐藏」时 TrayNotifyWnd 会被挪到屏幕外（top 变负），
+            // 跟着算出来的坐标会把挂件放到看不见的地方，看起来就是"挂件消失了"。
+            // 这种情况直接不显示，等任务栏滑回来再画。
+            if (!IsOnScreen(screenX, screenY))
+            {
+                // 已经画过一次才允许隐藏：启动瞬间任务栏可能还没就位，
+                // 那时 Hide 会造成一帧闪烁，看起来像闪一下就不见了。
+                if (_painted && Visible) { Hide(); }
+                return;
+            }
+            if (!Visible) { Show(); }
             _screenX = screenX;
             _screenY = screenY;
             // 挂件是顶层窗口（分层窗口不能 SetParent 到任务栏），
@@ -513,6 +524,21 @@ namespace DeviceBattery
                 _wheel.Dispose();
                 _wheel = null;
             }
+        }
+
+        /// <summary>算出来的位置是否真的落在某块屏幕里（留一点容差）。</summary>
+        private bool IsOnScreen(int x, int y)
+        {
+            Rectangle probe = new Rectangle(x, y, Math.Max(1, _width), Math.Max(1, _height));
+            for (int i = 0; i < Screen.AllScreens.Length; i++)
+            {
+                Rectangle bounds = Screen.AllScreens[i].Bounds;
+                if (bounds.IntersectsWith(probe))
+                {
+                    return true;
+                }
+            }
+            return false;
         }
 
         private Rectangle WidgetBounds()
