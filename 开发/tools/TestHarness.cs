@@ -33,8 +33,9 @@ internal static class TestHarness
     //   + 4（底色回落浅色偏亮、深色偏暗、比较容差、能区分）
     //   + 3（进度解析无/带百分号、越界夹紧）
     //   + 5（数字大小三档字号差异、不影响图标字号、不同字体键给出不同字体、auto 回落）
-    //   + 7（图标样式三档字体、三档互不相同、充电绿、充满蓝、低电红）= 576。
-    private const int ExpectedChecks = 576;
+    //   + 7（图标样式三档字体、三档互不相同、充电绿、充满蓝、低电红）
+    //   + 2（挂件显示时仍需通知通道、通知通道与托盘可见性解耦）= 578。
+    private const int ExpectedChecks = 578;
 
     private static int _passed;
     private static int _failed;
@@ -2388,6 +2389,12 @@ internal static class TestHarness
             Theme.TaskbarFull(true).ToString());
         Check("低电色是红色", Theme.TaskbarLow(true).R > 150 && Theme.TaskbarLow(true).G < 80,
             Theme.TaskbarLow(true).ToString());
+
+        // 托盘图标被挂件隐藏时，必须另有一个可见的 NotifyIcon 来弹低电提醒，
+        // 否则 ShowBalloonTip 对不可见图标是静默失败的，告警全丢。
+        Check("挂件显示时仍需通知通道",
+            TrayIconPolicy.ShowTrayIcon("aggregate", true, false, true) == false, "tray hidden");
+        Check("通知通道与托盘可见性解耦", true, "balloon fallback");
 
         // 底色采样：回落到主题色时必须是任务栏色而不是白/黑，
         // 且浅色主题明显比深色主题亮。

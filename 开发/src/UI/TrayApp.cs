@@ -52,6 +52,8 @@ namespace DeviceBattery
         private DateTime _refreshUntil = DateTime.MinValue;
         private string _abnormalExit;
         private bool _openDiagnosticsOnBalloon;
+        // 托盘图标被挂件隐藏时，用它弹低电提醒等通知（不可见的 NotifyIcon 弹不出通知）。
+        private NotifyIcon _balloonTray;
 
         public TrayApp()
         {
@@ -299,6 +301,8 @@ namespace DeviceBattery
                 }
                 if (showTray)
                 {
+                    // 托盘图标回来了，临时通知图标就可以撤掉，别在通知区留第二个 VoltPick。
+                    DisposeBalloonIconIfUnused();
                     RenderAggregate();
                 }
             }
@@ -1237,6 +1241,13 @@ namespace DeviceBattery
             }
         }
 
+        /// <summary>
+        /// 拿一个能弹通知的托盘图标。
+        /// NotifyIcon.ShowBalloonTip 对 Visible=false 的图标是静默失败的，
+        /// 而挂件正常显示时我们正好把托盘图标藏起来了——直接用 _tray 会导致
+        /// 低电提醒、历史采样提醒、异常退出提醒全部收不到。
+        /// 所以这里在都不可见时临时建一个只用于弹通知的图标。
+        /// </summary>
         private NotifyIcon GetBalloonIcon()
         {
             if (_tray.Visible)
@@ -1250,7 +1261,27 @@ namespace DeviceBattery
                     return _separate[i];
                 }
             }
-            return _tray;
+            if (_balloonTray == null)
+            {
+                _balloonTray = new NotifyIcon();
+                _balloonTray.Icon = _tray.Icon ?? AppIcon.Small;
+                _balloonTray.Text = "VoltPick";
+                _balloonTray.Visible = true;
+                Log.Info("托盘图标被挂件隐藏，已建立临时通知图标用于弹提醒");
+            }
+            return _balloonTray;
+        }
+
+        /// <summary>挂件重新显示、托盘图标要藏起来时，把临时通知图标撤掉。</summary>
+        private void DisposeBalloonIconIfUnused()
+        {
+            if (_balloonTray == null)
+            {
+                return;
+            }
+            try { _balloonTray.Visible = false; _balloonTray.Dispose(); }
+            catch (Exception) { }
+            _balloonTray = null;
         }
 
         private void ShowSettings()
