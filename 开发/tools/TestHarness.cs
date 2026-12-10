@@ -2376,7 +2376,8 @@ internal static class TestHarness
         IconFactory.StyleDigitFont("classic", 16, out s2, out sw2);
         IconFactory.StyleDigitFont("rounded", 16, out s3, out sw3);
         Check("图标样式 柔和=Segoe UI", s1.IndexOf("Segoe UI", StringComparison.OrdinalIgnoreCase) >= 0, s1);
-        Check("图标样式 经典=粗黑体", s2 == "Impact" || s2 == "Arial Black", s2);
+        // 挂件文字只有 12~14px，Impact 在这个尺寸会糊成一块黑，必须用字腔开阔的厚实字体。
+        Check("图标样式 经典=厚实可读字体", s2 == "Verdana" || s2 == "Arial Black", s2);
         Check("图标样式 圆润=Arial", string.Equals(s3, "Arial", StringComparison.OrdinalIgnoreCase), s3);
         Check("三档样式互不相同", s1 != s2 && s2 != s3, s1 + "/" + s2 + "/" + s3);
 

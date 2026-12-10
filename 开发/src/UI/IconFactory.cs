@@ -1180,7 +1180,9 @@ namespace DeviceBattery
         {
             if (string.Equals(style, "classic", StringComparison.OrdinalIgnoreCase))
             {
-                if (Pick("Impact", FontStyle.Bold, out family, out weight)) { return; }
+                // 经典要"厚实"，但挂件文字只有 12~14px：Impact 在这个尺寸下字腔糊成一块黑，
+                // 数字根本认不出。改用 Verdana/Arial Black 这类厚实但字腔开阔的字体。
+                if (Pick("Verdana", FontStyle.Bold, out family, out weight)) { return; }
                 if (Pick("Arial Black", FontStyle.Regular, out family, out weight)) { return; }
                 Pick("Segoe UI", FontStyle.Bold, out family, out weight);
                 return;
