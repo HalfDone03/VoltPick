@@ -35,6 +35,8 @@ namespace DeviceBattery
                 _showVoltage.Checked = current.ShowVoltage;
                 _allowVoltageEstimate.Checked = current.AllowVoltageEstimate;
                 _taskbarWidget.Checked = current.TaskbarWidgetEnabled;
+                _taskbarSingle.Checked = current.TaskbarSingleDevice;
+                _taskbarBrand.Checked = current.TaskbarBrandColors;
                 _taskbarOffset.Value = Math.Max(_taskbarOffset.Minimum,
                     Math.Min(_taskbarOffset.Maximum, current.TaskbarOffsetX));
                 UpdateColorButton();
@@ -76,6 +78,8 @@ namespace DeviceBattery
             current.ShowVoltage = _showVoltage.Checked;
             current.AllowVoltageEstimate = _allowVoltageEstimate.Checked;
             current.TaskbarWidgetEnabled = _taskbarWidget.Checked;
+            current.TaskbarSingleDevice = _taskbarSingle.Checked;
+            current.TaskbarBrandColors = _taskbarBrand.Checked;
             current.TaskbarOffsetX = (int)_taskbarOffset.Value;
             current.RefreshMinutes = IntervalValue();
             current.PauseWhenIdle = _pauseIdle.Checked;

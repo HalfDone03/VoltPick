@@ -17,8 +17,9 @@ internal static class TestHarness
     //   + 19（历史统计）+ 5（新增设置项）+ 31（任务栏显示含托盘色）+ 8（托盘类别图标）
     //   + 35（v1.1：档位/CSV/卡片动作/命中/增量发现/渲染指纹/报告路径/顺序）= 511
     //   + 2（历史修订号：采样递增、同值不递增，供历史页跳过无变化的 30 秒重建）= 513
-    //   + 2（旧配置迁移到设备图标、迁移后显式 digits 保留）= 515。
-    private const int ExpectedChecks = 515;
+    //   + 16（任务栏挂件移植：品牌/标签/布局/循环/迁移）
+    //   + 1（单设备/品牌色设置往返）= 530。
+    private const int ExpectedChecks = 530;
 
     private static int _passed;
     private static int _failed;
@@ -1312,9 +1313,9 @@ internal static class TestHarness
         CheckAirPodsBroadcast();
         CheckBatteryStats();
         CheckNewSettingsRoundTrip();
+        CheckTaskbarReference();
         CheckTaskbarDisplay();
         CheckV11Features();
-        CheckTrayIconDefaultMigration();
 
         Console.WriteLine();
         Console.WriteLine(string.Format("结果：{0} 通过，{1} 失败（期望 {2} 条）", _passed, _failed, ExpectedChecks));
@@ -1990,12 +1991,12 @@ internal static class TestHarness
         }
 
         // 图标内容设置：默认 device，非法值回落 device，digits 可正确读写。
-        Check("图标内容默认设备图标且 digits 可读写",
-            AppSettings.NormalizeIconLayout(null) == "device" &&
-            AppSettings.NormalizeIconLayout("bogus") == "device" &&
-            AppSettings.NormalizeIconLayout("digits") == "digits" &&
+        // 默认回到纯数字：用户明确不要"图形 + 数字"。
+        Check("图标内容默认纯数字且非法值回落",
+            AppSettings.NormalizeIconLayout(null) == "digits" &&
+            AppSettings.NormalizeIconLayout("bogus") == "digits" &&
             AppSettings.NormalizeIconLayout("device") == "device",
-            AppSettings.NormalizeIconLayout(null) + "/" + AppSettings.NormalizeIconLayout("digits"));
+            AppSettings.NormalizeIconLayout(null) + "/" + AppSettings.NormalizeIconLayout("device"));
 
         // 托盘图标状态色：显式固定色优先，自动配色才按低电/充电/满电分级。
         bool savedAutoColor = AppSettings.Current.AutoColor;
@@ -2036,7 +2037,8 @@ internal static class TestHarness
         Console.WriteLine();
         Console.WriteLine("=== 新增设置项 ===");
         SettingsData defaults = new SettingsData();
-        Check("任务栏小组件默认关闭", !defaults.TaskbarWidgetEnabled &&
+        Check("任务栏挂件默认开启且单设备", defaults.TaskbarWidgetEnabled &&
+            defaults.TaskbarSingleDevice && !defaults.TaskbarBrandColors &&
             defaults.TaskbarOffsetX == 0, "default");
         Check("电压估算默认关闭", !defaults.AllowVoltageEstimate, "default");
 
@@ -2048,12 +2050,16 @@ internal static class TestHarness
             System.IO.Directory.CreateDirectory(dir);
             AppSettings.ConfigDirectoryOverride = dir;
             AppSettings.Current.TaskbarWidgetEnabled = true;
+            AppSettings.Current.TaskbarSingleDevice = false;
+            AppSettings.Current.TaskbarBrandColors = true;
             AppSettings.Current.TaskbarOffsetX = -42;
             AppSettings.Current.AllowVoltageEstimate = true;
             AppSettings.Save();
             AppSettings.Current = new SettingsData();
             AppSettings.Load();
             Check("小组件开关往返", AppSettings.Current.TaskbarWidgetEnabled, "enabled");
+            Check("单设备/品牌色往返", !AppSettings.Current.TaskbarSingleDevice &&
+                AppSettings.Current.TaskbarBrandColors, "single/brand");
             Check("小组件偏移往返", AppSettings.Current.TaskbarOffsetX == -42,
                 AppSettings.Current.TaskbarOffsetX.ToString());
             Check("电压估算开关往返", AppSettings.Current.AllowVoltageEstimate, "enabled");
@@ -2066,33 +2072,121 @@ internal static class TestHarness
         }
     }
 
-    /// <summary>托盘图标默认从 digits 迁到 device；迁移后用户显式选择要保留。</summary>
-    private static void CheckTrayIconDefaultMigration()
+    private static void CheckTaskbarReference()
     {
         Console.WriteLine();
-        Console.WriteLine("=== 托盘图标默认迁移 ===");
+        Console.WriteLine("=== 任务栏挂件移植 ===");
+
+        DeviceState logi = new DeviceState();
+        logi.Id = "hidpp:logi-1";
+        logi.DisplayName = "Logitech G Pro X";
+        Check("品牌 key 前缀", TaskbarBrand.For(logi) == TaskbarAccent.Logitech,
+            TaskbarBrand.NameOf(TaskbarBrand.For(logi)));
+
+        DeviceState razer = new DeviceState();
+        razer.Id = "vendor:1532:00B7";
+        razer.VendorId = 0x1532;
+        razer.DisplayName = "Razer Viper V3 Pro";
+        Check("品牌 VID 识别", TaskbarBrand.For(razer) == TaskbarAccent.Razer,
+            TaskbarBrand.NameOf(TaskbarBrand.For(razer)));
+
+        DeviceState razerName = new DeviceState();
+        razerName.Id = "bt:unknown";
+        razerName.DisplayName = "Razer BlackShark V3";
+        Check("品牌名称识别", TaskbarBrand.For(razerName) == TaskbarAccent.Razer,
+            TaskbarBrand.NameOf(TaskbarBrand.For(razerName)));
+
+        DeviceState atk = new DeviceState();
+        atk.Id = "atk:541505796617-1.37";
+        atk.DisplayName = "ATK A9 Ultra Max 2.0";
+        Check("未知品牌保持无品牌", TaskbarBrand.For(atk) == TaskbarAccent.None,
+            TaskbarBrand.NameOf(TaskbarBrand.For(atk)));
+
+        Check("品牌深/浅色不同",
+            TaskbarBrand.ColorFor(TaskbarAccent.Razer, false) !=
+            TaskbarBrand.ColorFor(TaskbarAccent.Razer, true), "razer");
+
+        DeviceState mouseA = new DeviceState();
+        mouseA.Category = DeviceCategory.Mouse;
+        mouseA.DisplayName = "Logitech G Pro X Superlight";
+        DeviceState mouseB = new DeviceState();
+        mouseB.Category = DeviceCategory.Mouse;
+        mouseB.DisplayName = "Razer Viper V3 Pro";
+        List<string> labels = TaskbarLabels.Short(
+            new List<DeviceState> { mouseA, mouseB }, 3);
+        Check("同类短标签区分",
+            labels.Count == 2 && labels[0].Length > 0 && labels[1].Length > 0 &&
+            labels[0] != labels[1], labels[0] + "/" + labels[1]);
+
+        DeviceState same1 = new DeviceState();
+        same1.Category = DeviceCategory.Gamepad;
+        same1.DisplayName = "Xbox Controller 1";
+        DeviceState same2 = new DeviceState();
+        same2.Category = DeviceCategory.Gamepad;
+        same2.DisplayName = "Xbox Controller 2";
+        List<string> numbers = TaskbarLabels.Short(
+            new List<DeviceState> { same1, same2 }, 3);
+        Check("同名设备用末尾数字", numbers[0] == "1" && numbers[1] == "2",
+            numbers[0] + "/" + numbers[1]);
+        Check("单台设备无标签", TaskbarLabels.Short(
+            new List<DeviceState> { mouseA }, 3)[0] == "", "single");
+
+        TaskbarFonts fonts = new TaskbarFonts();
+        try
+        {
+            fonts.Icon = new Font("Segoe Fluent Icons", 16f, FontStyle.Regular, GraphicsUnit.Pixel);
+            fonts.Text = new Font("Segoe UI", 13f, FontStyle.Regular, GraphicsUnit.Pixel);
+            fonts.Bolt = new Font("Segoe Fluent Icons", 11f, FontStyle.Regular, GraphicsUnit.Pixel);
+            fonts.Label = new Font("Segoe UI", 8f, FontStyle.Regular, GraphicsUnit.Pixel);
+
+            TaskbarStripItem low = NewTaskbarItem("\uE962", "70%", 70, true, false);
+            TaskbarStripItem full = NewTaskbarItem("\uE962", "100%", 100, false, false);
+            TaskbarStripLayout one = TaskbarReferenceRenderer.Build(
+                new List<TaskbarStripItem> { low }, 0, true, false, false, 1f, 40, fonts);
+            TaskbarStripLayout two = TaskbarReferenceRenderer.Build(
+                new List<TaskbarStripItem> { full }, 0, true, false, false, 1f, 40, fonts);
+            Check("单设备宽度不随数字变化", one.Width == two.Width,
+                one.Width + "/" + two.Width);
+            Check("单设备只画当前一台", one.Boxes.Count == 1, one.Boxes.Count.ToString());
+            Check("低电颜色", one.Boxes[0].PercentColor == Theme.TaskbarLow(false),
+                one.Boxes[0].PercentColor.ToString());
+
+            TaskbarStripItem charging = NewTaskbarItem("\uE7F6", "45%", 45, false, true);
+            TaskbarStripLayout all = TaskbarReferenceRenderer.Build(
+                new List<TaskbarStripItem> { low, charging }, 0, false, false, false, 1f, 40, fonts);
+            Check("多设备并排", all.Boxes.Count == 2 && all.Width > one.Width,
+                all.Width + "/" + one.Width);
+            Check("充电设备带闪电", !string.IsNullOrEmpty(all.Boxes[1].Bolt), "bolt");
+        }
+        finally
+        {
+            fonts.Dispose();
+        }
+
+        Check("滚轮循环", TaskbarCycle.Next(1, 3, -1) == 0 &&
+            TaskbarCycle.Next(1, 3, 1) == 2 && TaskbarCycle.Next(0, 3, -1) == 2,
+            "cycle");
+
         string directory = Path.Combine(Path.GetTempPath(),
-            "VoltPick.IconMigrate." + Guid.NewGuid().ToString("N"));
+            "VoltPick.TaskbarMigrate." + Guid.NewGuid().ToString("N"));
         string previous = AppSettings.ConfigDirectoryOverride;
         try
         {
             Directory.CreateDirectory(directory);
             File.WriteAllText(Path.Combine(directory, "settings.json"),
-                "{\"trayIconLayout\":\"digits\"}", new UTF8Encoding(false));
+                "{\"taskbarWidgetEnabled\":false}", new UTF8Encoding(false));
             AppSettings.ConfigDirectoryOverride = directory;
             AppSettings.Current = new SettingsData();
             AppSettings.Load();
-            Check("旧配置迁移到设备图标",
-                AppSettings.Current.TrayIconLayout == "device" && AppSettings.Current.DeviceIconDefaultMigrated,
-                AppSettings.Current.TrayIconLayout);
+            Check("旧配置默认开启挂件",
+                AppSettings.Current.TaskbarWidgetEnabled &&
+                AppSettings.Current.TaskbarWidgetDefaultMigrated, "enabled");
 
-            AppSettings.Current.TrayIconLayout = "digits";
+            AppSettings.Current.TaskbarWidgetEnabled = false;
             AppSettings.Save();
             AppSettings.Current = new SettingsData();
             AppSettings.Load();
-            Check("迁移后显式 digits 保留",
-                AppSettings.Current.TrayIconLayout == "digits" && AppSettings.Current.DeviceIconDefaultMigrated,
-                AppSettings.Current.TrayIconLayout);
+            Check("迁移后显式关闭保留", !AppSettings.Current.TaskbarWidgetEnabled, "disabled");
         }
         finally
         {
@@ -2100,6 +2194,20 @@ internal static class TestHarness
             AppSettings.Current = new SettingsData();
             try { Directory.Delete(directory, true); } catch (Exception) { }
         }
+    }
+
+    private static TaskbarStripItem NewTaskbarItem(string glyph, string text, int percent,
+        bool low, bool charging)
+    {
+        TaskbarStripItem item = new TaskbarStripItem();
+        item.Glyph = glyph;
+        item.PercentText = text;
+        item.Percent = percent;
+        item.HasValue = true;
+        item.Low = low;
+        item.Charging = charging;
+        item.Accent = TaskbarAccent.None;
+        return item;
     }
 
     /// <summary>v1.1 新增：档位/CSV/右键菜单/命中/增量发现/渲染指纹/报告路径/顺序保留。</summary>

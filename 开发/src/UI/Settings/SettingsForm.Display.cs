@@ -83,8 +83,10 @@ namespace DeviceBattery
             panel.AddRow(_allowVoltageEstimate);
             _display.Add(panel);
 
-            SettingsSection widget = new SettingsSection("任务栏（实验）");
+            SettingsSection widget = new SettingsSection("任务栏");
             _taskbarWidget = NewCheck("在任务栏时钟旁显示电量（失败自动回退托盘）");
+            _taskbarSingle = NewCheck("一次只显示一个设备（悬停滚轮切换）");
+            _taskbarBrand = NewCheck("使用品牌色（罗技蓝、雷蛇绿等）");
             _taskbarOffset = new NumericUpDown();
             _taskbarOffset.Minimum = -300;
             _taskbarOffset.Maximum = 300;
@@ -92,6 +94,8 @@ namespace DeviceBattery
             _taskbarOffset.BackColor = Theme.Input;
             _taskbarOffset.ForeColor = Theme.Text;
             widget.AddRow(_taskbarWidget);
+            widget.AddRow(_taskbarSingle);
+            widget.AddRow(_taskbarBrand);
             widget.AddRow(NewLabel("距通知区偏移(px)", 120), _taskbarOffset);
             _display.Add(widget);
 

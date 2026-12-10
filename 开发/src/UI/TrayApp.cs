@@ -1251,6 +1251,10 @@ namespace DeviceBattery
                 if (AppSettings.Current.TaskbarWidgetEnabled)
                 {
                     StartTaskbarWidget();
+                    if (_taskbarWidget != null && !_taskbarWidget.IsDisposed)
+                    {
+                        _taskbarWidget.RefreshSettings();
+                    }
                 }
                 else
                 {

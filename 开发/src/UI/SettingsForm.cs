@@ -71,6 +71,8 @@ namespace DeviceBattery
         private CheckBox _showVoltage;
         private ComboBox _iconLayout;
         private CheckBox _taskbarWidget;
+        private CheckBox _taskbarSingle;
+        private CheckBox _taskbarBrand;
         private NumericUpDown _taskbarOffset;
         private CheckBox _allowVoltageEstimate;
 
