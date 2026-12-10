@@ -19,6 +19,8 @@ namespace DeviceBattery
         private static readonly IntPtr HwndTopMost = new IntPtr(-1);
         private const uint SWP_NOACTIVATE = 0x0010;
         private const uint SWP_SHOWWINDOW = 0x0040;
+        private const uint SWP_NOSIZE = 0x0001;
+        private const uint SWP_NOMOVE = 0x0002;
         private const int CheckMs = 1000;
 
         private readonly Timer _check = new Timer();
@@ -52,6 +54,8 @@ namespace DeviceBattery
         private bool _hasContent;
         // 从任务栏实际采样的底色，让挂件和任务栏视觉上连成一片。
         private Color _backdrop = Color.Empty;
+        // 是否已经成功提交过一次画面。用于判断「窗口还在但内容丢了」的情况。
+        private bool _painted;
 
         public TaskbarWidget()
         {
@@ -237,6 +241,17 @@ namespace DeviceBattery
 
             if (!needCompose && x == _lastX && y == _lastY)
             {
+                // 位置和内容都没变，但仍然要重新提升一次 z-order：
+                // 面板和菜单都是 TopMost，它们开合会把挂件挤到下面，
+                // 之后挂件窗口虽然 IsWindowVisible 为真，屏幕上却什么都看不到。
+                // 用 SWP_NOMOVE | SWP_NOSIZE 只动层级，不触发重排。
+                Native.SetWindowPos(Handle, HwndTopMost, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                if (!_painted)
+                {
+                    RefreshBackdrop();
+                    Invalidate();
+                }
                 return;
             }
             _lastX = x;
@@ -613,6 +628,7 @@ namespace DeviceBattery
                 e.Graphics.FillRectangle(backdrop, ClientRectangle);
             }
             TaskbarReferenceRenderer.Draw(e.Graphics, _layout, _fonts);
+            _painted = true;
         }
 
         protected override void Dispose(bool disposing)
