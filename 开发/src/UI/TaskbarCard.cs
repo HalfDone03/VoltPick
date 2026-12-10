@@ -26,6 +26,8 @@ namespace DeviceBattery
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
+            // 任务栏本身是 TopMost，卡片不设 TopMost 会被它盖住，鼠标一悬停什么都看不到。
+            TopMost = true;
             AutoScaleMode = AutoScaleMode.None;
             DoubleBuffered = true;
             ClientSize = new Size(DesignWidth, DesignHeight);
@@ -44,6 +46,22 @@ namespace DeviceBattery
                 Invalidate();
             };
         }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams parameters = base.CreateParams;
+                parameters.ExStyle |= 0x00000080;  // WS_EX_TOOLWINDOW：不进 Alt+Tab
+                // WS_EX_NOACTIVATE：悬停卡片不能抢焦点，否则挂件一失焦就触发收起，
+                // 卡片刚出来就被自己关掉。
+                parameters.ExStyle |= 0x08000000;
+                parameters.ClassStyle |= 0x00020000; // CS_DROPSHADOW
+                return parameters;
+            }
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
 
         public void ShowFor(DeviceState device, int anchorX, int anchorY, bool light)
         {

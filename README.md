@@ -327,7 +327,7 @@ powershell -ExecutionPolicy Bypass -File .\test.ps1
 ```
 
 - `build.ps1` 用系统自带的 .NET Framework 4.8 `csc.exe`，不需要安装 SDK；源码在 `src/**`，新增 `.cs` 放进 `src` 即参与编译，没有 csproj。
-- `test.ps1` 会先重建 exe，再跑 **581 条断言 + 5 个冒烟程序**（托盘、历史、面板滚动、报文探测）；断言条数由 `tools/TestHarness.cs` 的 `ExpectedChecks` 核对，少跑一条也算失败。
+- `test.ps1` 会先重建 exe，再跑 **582 条断言 + 5 个冒烟程序**（托盘、历史、面板滚动、报文探测）；断言条数由 `tools/TestHarness.cs` 的 `ExpectedChecks` 核对，少跑一条也算失败。
 - 编译使用 `/warn:4 /warnaserror+`：零警告是交付门槛。
 - 手动工具：`tools/MakeIcon.cs` 生成 `assets/app.ico`，`tools/PerfCheck.cs` 量页面耗时，`tools/CompatCheck.cs` 查运行环境；它们不参与 `build.ps1`/`test.ps1`。
 - 构建前先结束正在运行的 `VoltPick`，否则 exe 被锁会报 `error CS0016`：

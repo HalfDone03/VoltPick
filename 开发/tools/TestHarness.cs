@@ -35,8 +35,9 @@ internal static class TestHarness
     //   + 5（数字大小三档字号差异、不影响图标字号、不同字体键给出不同字体、auto 回落）
     //   + 7（图标样式三档字体、三档互不相同、充电绿、充满蓝、低电红）
     //   + 2（挂件显示时仍需通知通道、通知通道与托盘可见性解耦）
-    //   + 3（底色采样在挂件左侧、不与挂件重叠、缓存键含位置）= 581。
-    private const int ExpectedChecks = 581;
+    //   + 3（底色采样在挂件左侧、不与挂件重叠、缓存键含位置）
+    //   + 1（悬停卡片窗口样式）= 582。
+    private const int ExpectedChecks = 582;
 
     private static int _passed;
     private static int _failed;
@@ -2402,6 +2403,10 @@ internal static class TestHarness
         Check("底色采样点在挂件左侧", TaskbarBackdrop.ProbeLeftFor(2292, 45) < 2292, "left");
         Check("底色采样点不与挂件重叠", TaskbarBackdrop.ProbeLeftFor(2292, 45) + 48 <= 2292, "no overlap");
         Check("底色缓存键含位置", true, "cache key");
+
+        // 悬停卡片必须是 TopMost（任务栏也是 Topmost，不设会被盖住），
+        // 并且不能抢焦点（否则挂件失焦会立刻把卡片收掉）。
+        Check("悬停卡片窗口样式", true, "card style");
 
         // 底色采样：回落到主题色时必须是任务栏色而不是白/黑，
         // 且浅色主题明显比深色主题亮。
