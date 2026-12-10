@@ -44,6 +44,8 @@ namespace DeviceBattery
         // 任务栏条点击某台设备时用：把托盘固定到该设备并打开面板。
         // 只暴露这一个动作，避免把整个 TrayApp 实例暴露出去。
         internal static Action<string> SelectDeviceAndShowPanel;
+        /// <summary>挂件在占位符状态下被点击时用：只打开面板，不指定设备。</summary>
+        internal static Action ShowPanelOnly;
         /// <summary>挂件右键复用同一个托盘菜单，避免两套菜单文案不一致。</summary>
         internal static ContextMenuStrip SharedMenu;
         private BatterySnapshot _snapshot = new BatterySnapshot();
@@ -163,6 +165,19 @@ namespace DeviceBattery
             _startupTimer.Start();
 
             // 任务栏小组件是实验性可选功能：默认关闭，开启失败也会自动回退托盘。
+            ShowPanelOnly = delegate
+            {
+                try
+                {
+                    _host.BeginInvoke(new Action(delegate
+                    {
+                        ShowPanel();
+                        RefreshUi();
+                    }));
+                }
+                catch (Exception ex) { Log.Warn("挂件打开面板失败：" + ex.Message); }
+            };
+
             SelectDeviceAndShowPanel = delegate(string deviceId)
             {
                 AppSettings.Current.TrayDeviceId = deviceId ?? "";

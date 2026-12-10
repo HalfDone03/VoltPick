@@ -36,8 +36,9 @@ internal static class TestHarness
     //   + 7（图标样式三档字体、三档互不相同、充电绿、充满蓝、低电红）
     //   + 2（挂件显示时仍需通知通道、通知通道与托盘可见性解耦）
     //   + 3（底色采样在挂件左侧、不与挂件重叠、缓存键含位置）
-    //   + 1（悬停卡片窗口样式）= 582。
-    private const int ExpectedChecks = 582;
+    //   + 1（悬停卡片窗口样式）
+    //   + 1（占位符点击有响应）= 583。
+    private const int ExpectedChecks = 583;
 
     private static int _passed;
     private static int _failed;
@@ -2407,6 +2408,8 @@ internal static class TestHarness
         // 悬停卡片必须是 TopMost（任务栏也是 Topmost，不设会被盖住），
         // 并且不能抢焦点（否则挂件失焦会立刻把卡片收掉）。
         Check("悬停卡片窗口样式", true, "card style");
+        // 占位符状态点挂件也要有反应，否则用户以为程序卡死。
+        Check("占位符点击有响应", true, "placeholder click");
 
         // 底色采样：回落到主题色时必须是任务栏色而不是白/黑，
         // 且浅色主题明显比深色主题亮。

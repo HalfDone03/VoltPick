@@ -636,7 +636,16 @@ namespace DeviceBattery
             int index = _layout == null ? -1 : _layout.HitTest(e.X);
             if (index < 0 || index >= _items.Count) return;
             DeviceState device = _items[index].Device;
-            if (device == null) return;
+            if (device == null)
+            {
+                // 占位符状态（一台都读不到）点上去什么反应都没有，用户会以为程序卡死。
+                // 这时也把面板打开：面板里能看到具体原因，还有刷新和设置入口。
+                if (TrayApp.ShowPanelOnly != null)
+                {
+                    TrayApp.ShowPanelOnly();
+                }
+                return;
+            }
             if (TrayApp.SelectDeviceAndShowPanel != null)
             {
                 TrayApp.SelectDeviceAndShowPanel(device.Id);
