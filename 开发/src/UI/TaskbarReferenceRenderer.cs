@@ -197,20 +197,35 @@ namespace DeviceBattery
             box.Text = string.IsNullOrEmpty(item.PercentText) ? string.Empty : item.PercentText;
             box.Bolt = item.Charging && !item.Placeholder ? "\uE945" : null;
 
-            Color foreground = light ? Color.Black : Color.White;
-            Color low = light ? Color.FromArgb(196, 30, 40) : Color.FromArgb(255, 90, 90);
-            Color charging = light ? Color.FromArgb(0, 120, 212) : Color.FromArgb(96, 205, 255);
+            // 颜色统一走 Theme.Taskbar*，不要在渲染器里另写一套字面量：
+            // 之前这里把充电色硬编码成蓝色，而主题里"充电中"是绿色、"已充满"才是蓝色，
+            // 结果绿闪电永远不出现。
+            Color foreground = Theme.TaskbarForeground(light);
+            Color low = Theme.TaskbarLow(light);
             Color dim = light ? Color.FromArgb(120, 120, 120) : Color.FromArgb(185, 185, 185);
             Color brand = TaskbarBrand.ColorFor(item.Accent, light);
 
+            // 充电标记：充满用蓝色、充电中用绿色；其它状态没有标记。
+            Color boltColor = foreground;
+            if (item.Charging && !item.Placeholder)
+            {
+                boltColor = item.HasValue && item.Percent >= 100
+                    ? Theme.TaskbarFull(light)
+                    : Theme.TaskbarCharging(light);
+            }
+
             box.GlyphColor = brandColors && item.Accent != TaskbarAccent.None ? brand : foreground;
             box.TextColor = item.Low ? low : foreground;
-            box.BoltColor = charging;
+            box.BoltColor = boltColor;
             if (item.Dim)
             {
+                // 变淡只压图标和闪电；低电红色要留住，否则"休眠 + 低电"看不出告警。
                 box.GlyphColor = dim;
-                box.TextColor = dim;
                 box.BoltColor = dim;
+                if (!item.Low)
+                {
+                    box.TextColor = dim;
+                }
             }
 
             int x = left;
@@ -226,7 +241,7 @@ namespace DeviceBattery
             if (brandColors && item.Accent != TaskbarAccent.None && item.HasValue && !item.Placeholder)
             {
                 box.ShowBar = true;
-                box.BarColor = item.Charging ? charging : (item.Low ? low : brand);
+                box.BarColor = item.Charging ? boltColor : (item.Low ? low : brand);
                 box.BarTrack = light ? Color.FromArgb(196, 196, 196) : Color.FromArgb(88, 88, 88);
                 int barHeight = Math.Max(2, Px(2, scale));
                 box.BarRect = new Rectangle(box.TextRect.Left, height - barHeight, textCell, barHeight);

@@ -32,8 +32,9 @@ internal static class TestHarness
     //   + 2（从未读到过电量不显示、占位符时托盘显示）
     //   + 4（底色回落浅色偏亮、深色偏暗、比较容差、能区分）
     //   + 3（进度解析无/带百分号、越界夹紧）
-    //   + 5（数字大小三档字号差异、不影响图标字号、不同字体键给出不同字体、auto 回落）= 569。
-    private const int ExpectedChecks = 569;
+    //   + 5（数字大小三档字号差异、不影响图标字号、不同字体键给出不同字体、auto 回落）
+    //   + 7（图标样式三档字体、三档互不相同、充电绿、充满蓝、低电红）= 576。
+    private const int ExpectedChecks = 576;
 
     private static int _passed;
     private static int _failed;
@@ -2367,6 +2368,25 @@ internal static class TestHarness
         IconFactory.DigitFont("auto", out f1, out w1);
         Check("auto 回落到 Black 档", string.Equals(f1, "Segoe UI Black", StringComparison.OrdinalIgnoreCase) ||
             w1 == FontStyle.Bold, f1 + "/" + w1);
+
+        // 图标样式也要真的换字体：三档必须给出不同字体族或字重。
+        string s1, s2, s3;
+        FontStyle sw1, sw2, sw3;
+        IconFactory.StyleDigitFont("soft", 16, out s1, out sw1);
+        IconFactory.StyleDigitFont("classic", 16, out s2, out sw2);
+        IconFactory.StyleDigitFont("rounded", 16, out s3, out sw3);
+        Check("图标样式 柔和=Segoe UI", s1.IndexOf("Segoe UI", StringComparison.OrdinalIgnoreCase) >= 0, s1);
+        Check("图标样式 经典=粗黑体", s2 == "Impact" || s2 == "Arial Black", s2);
+        Check("图标样式 圆润=Arial", string.Equals(s3, "Arial", StringComparison.OrdinalIgnoreCase), s3);
+        Check("三档样式互不相同", s1 != s2 && s2 != s3, s1 + "/" + s2 + "/" + s3);
+
+        // 充电闪电颜色：充电中用绿、充满用蓝，不能都用同一个色。
+        Check("充电中闪电是绿色", Theme.TaskbarCharging(true).G > Theme.TaskbarCharging(true).B,
+            Theme.TaskbarCharging(true).ToString());
+        Check("充满闪电是蓝色", Theme.TaskbarFull(true).B > Theme.TaskbarFull(true).G,
+            Theme.TaskbarFull(true).ToString());
+        Check("低电色是红色", Theme.TaskbarLow(true).R > 150 && Theme.TaskbarLow(true).G < 80,
+            Theme.TaskbarLow(true).ToString());
 
         // 底色采样：回落到主题色时必须是任务栏色而不是白/黑，
         // 且浅色主题明显比深色主题亮。

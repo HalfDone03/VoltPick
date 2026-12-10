@@ -294,6 +294,7 @@ namespace DeviceBattery
                 (_showIcon ? "1" : "0") +
                 "|" + (AppSettings.Current.IconFont ?? "auto") +
                 "|" + AppSettings.Current.DigitPercent +
+                "|" + (AppSettings.Current.IconStyle ?? "soft") +
                 "|" + _currentKey + "|" + _currentIndex;
         }
 
@@ -525,7 +526,8 @@ namespace DeviceBattery
             int digitPercent = AppSettings.Current.DigitPercent;
             TaskbarReferenceRenderer.FontSizes(factor, digitPercent, out iconPx, out textPx, out boltPx);
             // 字体和数字大小也参与指纹：用户改了必须重建，否则挂件永远是同一个字。
-            string fontKey = (AppSettings.Current.IconFont ?? "auto") + "|" + digitPercent;
+            string fontKey = (AppSettings.Current.IconFont ?? "auto") + "|" + digitPercent +
+                "|" + (AppSettings.Current.IconStyle ?? "soft");
             if (_fonts.Icon != null && _fontPx == iconPx && _textPx == textPx &&
                 string.Equals(_fontKey, fontKey, StringComparison.Ordinal))
             {
@@ -533,7 +535,7 @@ namespace DeviceBattery
             }
             DisposeFonts();
             _fonts.Icon = MakeFont(iconPx, "Segoe Fluent Icons", "Segoe MDL2 Assets");
-            _fonts.Text = MakeTextFont(textPx, fontKey);
+            _fonts.Text = MakeTextFont(textPx, fontKey, AppSettings.Current.IconStyle ?? "soft");
             _fonts.Bolt = MakeFont(boltPx, "Segoe Fluent Icons", "Segoe MDL2 Assets");
             _fontPx = iconPx;
             _textPx = textPx;
@@ -544,11 +546,17 @@ namespace DeviceBattery
         /// 按设置里的「数字字体」建字体。复用 IconFactory.DigitFont 的选字逻辑，
         /// 托盘和挂件才不会一个换字体一个不换。
         /// </summary>
-        private static Font MakeTextFont(int size, string fontKey)
+        private static Font MakeTextFont(int size, string fontKey, string style)
         {
             string family;
             FontStyle weight;
             IconFactory.DigitFont(fontKey, out family, out weight);
+            // 字体选「自动」时跟随图标样式：柔和=Segoe UI、经典=粗黑体、圆润=Arial。
+            // 和托盘 PlainDigitFont 的取向保持一致，两边看起来才是同一套设计。
+            if (string.IsNullOrEmpty(fontKey) || string.Equals(fontKey, "auto", StringComparison.OrdinalIgnoreCase))
+            {
+                IconFactory.StyleDigitFont(style, size, out family, out weight);
+            }
             try { return new Font(family, size, weight, GraphicsUnit.Pixel); }
             catch (Exception)
             {

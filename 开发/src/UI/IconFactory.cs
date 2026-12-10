@@ -1172,6 +1172,30 @@ namespace DeviceBattery
             baseSize = level == 1 ? 12 : (level == 2 ? 14 : 16);
         }
 
+        /// <summary>
+        /// 只按「图标样式」挑数字字体（字体设置为 auto 时用）。
+        /// 柔和 = Segoe UI 细体、经典 = 粗黑体、圆润 = Arial，和托盘 PlainDigitFont 同取向。
+        /// </summary>
+        internal static void StyleDigitFont(string style, int size, out string family, out FontStyle weight)
+        {
+            if (string.Equals(style, "classic", StringComparison.OrdinalIgnoreCase))
+            {
+                if (Pick("Impact", FontStyle.Bold, out family, out weight)) { return; }
+                if (Pick("Arial Black", FontStyle.Regular, out family, out weight)) { return; }
+                Pick("Segoe UI", FontStyle.Bold, out family, out weight);
+                return;
+            }
+            if (string.Equals(style, "rounded", StringComparison.OrdinalIgnoreCase))
+            {
+                if (Pick("Arial", size >= 20 ? FontStyle.Regular : FontStyle.Bold, out family, out weight)) { return; }
+                Pick("Segoe UI", FontStyle.Regular, out family, out weight);
+                return;
+            }
+            // 柔和：小尺寸用 Semibold 把笔画加厚，大尺寸保持常规体的轻盈。
+            if (size <= 20 && Pick("Segoe UI Semibold", FontStyle.Regular, out family, out weight)) { return; }
+            Pick("Segoe UI", FontStyle.Regular, out family, out weight);
+        }
+
         /// <summary>托盘纯数字的超采样倍数：16px 槽位放大到 64px 画、再按面积平均缩回去。</summary>
         private const int DigitSupersample = 4;
 
