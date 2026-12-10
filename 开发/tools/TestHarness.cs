@@ -18,8 +18,9 @@ internal static class TestHarness
     //   + 35（v1.1：档位/CSV/卡片动作/命中/增量发现/渲染指纹/报告路径/顺序）= 511
     //   + 2（历史修订号：采样递增、同值不递增，供历史页跳过无变化的 30 秒重建）= 513
     //   + 16（任务栏挂件移植：品牌/标签/布局/循环/迁移）
-    //   + 1（单设备/品牌色设置往返）= 530。
-    private const int ExpectedChecks = 530;
+    //   + 1（单设备/品牌色设置往返）
+    //   + 7（任务栏排版重做：图标列/纯数字模式/分列/高 DPI/显示内容往返）= 538。
+    private const int ExpectedChecks = 538;
 
     private static int _passed;
     private static int _failed;
@@ -2052,6 +2053,7 @@ internal static class TestHarness
             AppSettings.Current.TaskbarWidgetEnabled = true;
             AppSettings.Current.TaskbarSingleDevice = false;
             AppSettings.Current.TaskbarBrandColors = true;
+            AppSettings.Current.TaskbarShowIcon = false;
             AppSettings.Current.TaskbarOffsetX = -42;
             AppSettings.Current.AllowVoltageEstimate = true;
             AppSettings.Save();
@@ -2060,6 +2062,7 @@ internal static class TestHarness
             Check("小组件开关往返", AppSettings.Current.TaskbarWidgetEnabled, "enabled");
             Check("单设备/品牌色往返", !AppSettings.Current.TaskbarSingleDevice &&
                 AppSettings.Current.TaskbarBrandColors, "single/brand");
+            Check("显示内容往返", !AppSettings.Current.TaskbarShowIcon, "digits");
             Check("小组件偏移往返", AppSettings.Current.TaskbarOffsetX == -42,
                 AppSettings.Current.TaskbarOffsetX.ToString());
             Check("电压估算开关往返", AppSettings.Current.AllowVoltageEstimate, "enabled");
@@ -2137,31 +2140,45 @@ internal static class TestHarness
             fonts.Icon = new Font("Segoe Fluent Icons", 16f, FontStyle.Regular, GraphicsUnit.Pixel);
             fonts.Text = new Font("Segoe UI", 13f, FontStyle.Regular, GraphicsUnit.Pixel);
             fonts.Bolt = new Font("Segoe Fluent Icons", 11f, FontStyle.Regular, GraphicsUnit.Pixel);
-            fonts.Label = new Font("Segoe UI", 8f, FontStyle.Regular, GraphicsUnit.Pixel);
 
             TaskbarStripItem low = NewTaskbarItem("\uE962", "70%", 70, true, false);
             TaskbarStripItem full = NewTaskbarItem("\uE962", "100%", 100, false, false);
             TaskbarStripLayout one = TaskbarReferenceRenderer.Build(
-                new List<TaskbarStripItem> { low }, 0, true, false, false, 1f, 40, fonts);
+                new List<TaskbarStripItem> { low }, 0, true, false, false, true, 1f, 100, fonts);
             TaskbarStripLayout two = TaskbarReferenceRenderer.Build(
-                new List<TaskbarStripItem> { full }, 0, true, false, false, 1f, 40, fonts);
+                new List<TaskbarStripItem> { full }, 0, true, false, false, true, 1f, 100, fonts);
             Check("单设备宽度不随数字变化", one.Width == two.Width,
                 one.Width + "/" + two.Width);
             Check("单设备只画当前一台", one.Boxes.Count == 1, one.Boxes.Count.ToString());
-            Check("低电颜色", one.Boxes[0].PercentColor == Theme.TaskbarLow(false),
-                one.Boxes[0].PercentColor.ToString());
+            Check("低电颜色", one.Boxes[0].TextColor == Theme.TaskbarLow(false),
+                one.Boxes[0].TextColor.ToString());
+            Check("图标模式显示图标", one.Boxes[0].Glyph != null && one.Boxes[0].IconRect.Width > 0,
+                one.Boxes[0].IconRect.Width.ToString());
+            Check("百分比紧贴图标", one.Boxes[0].TextRect.Left - one.Boxes[0].IconRect.Right <= 6,
+                (one.Boxes[0].TextRect.Left - one.Boxes[0].IconRect.Right).ToString());
+
+            TaskbarStripLayout noIcon = TaskbarReferenceRenderer.Build(
+                new List<TaskbarStripItem> { low }, 0, true, false, false, false, 1f, 100, fonts);
+            Check("纯数字模式不显示图标", noIcon.Boxes[0].Glyph == null && noIcon.Boxes[0].IconRect.Width == 0,
+                noIcon.Boxes[0].IconRect.Width.ToString());
+            Check("纯数字模式更窄", noIcon.Width < one.Width, noIcon.Width + "/" + one.Width);
+            Check("纯数字模式保留百分比", noIcon.Boxes[0].Text == "70%", noIcon.Boxes[0].Text);
 
             TaskbarStripItem charging = NewTaskbarItem("\uE7F6", "45%", 45, false, true);
             TaskbarStripLayout all = TaskbarReferenceRenderer.Build(
-                new List<TaskbarStripItem> { low, charging }, 0, false, false, false, 1f, 40, fonts);
+                new List<TaskbarStripItem> { low, charging }, 0, false, false, false, true, 1f, 100, fonts);
             Check("多设备并排", all.Boxes.Count == 2 && all.Width > one.Width,
                 all.Width + "/" + one.Width);
             Check("充电设备带闪电", !string.IsNullOrEmpty(all.Boxes[1].Bolt), "bolt");
+            Check("高 DPI 高度放大", TaskbarReferenceRenderer.HeightFor(1.5f) > TaskbarReferenceRenderer.HeightFor(1f),
+                TaskbarReferenceRenderer.HeightFor(1f) + "/" + TaskbarReferenceRenderer.HeightFor(1.5f));
         }
         finally
         {
             fonts.Dispose();
         }
+
+        Check("任务栏显示内容默认带图标", new SettingsData().TaskbarShowIcon, "icon");
 
         Check("滚轮循环", TaskbarCycle.Next(1, 3, -1) == 0 &&
             TaskbarCycle.Next(1, 3, 1) == 2 && TaskbarCycle.Next(0, 3, -1) == 2,

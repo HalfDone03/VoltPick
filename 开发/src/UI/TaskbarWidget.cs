@@ -42,6 +42,7 @@ namespace DeviceBattery
         private string _currentKey = "";
         private bool _single = true;
         private bool _brandColors;
+        private bool _showIcon = true;
         private TaskbarFonts _fonts = new TaskbarFonts();
         private int _fontPx = -1;
         private TaskbarWheelHook _wheel;
@@ -138,6 +139,7 @@ namespace DeviceBattery
         {
             _single = AppSettings.Current.TaskbarSingleDevice;
             _brandColors = AppSettings.Current.TaskbarBrandColors;
+            _showIcon = AppSettings.Current.TaskbarShowIcon;
         }
 
         /// <summary>Explorer 重启会广播 TaskbarCreated，收到后立刻重定位。</summary>
@@ -175,7 +177,7 @@ namespace DeviceBattery
         private void Render()
         {
             float factor = UiScale.RawFactor(this);
-            int barHeight = 40;
+            int barHeight = TaskbarReferenceRenderer.HeightFor(factor);
             string key = BuildInstanceKey(factor, barHeight);
             bool needCompose = !string.Equals(key, _renderKey, StringComparison.Ordinal) ||
                                _layout == null || _width <= 0 || _height <= 0;
@@ -183,7 +185,7 @@ namespace DeviceBattery
             {
                 EnsureFonts(factor);
                 _layout = TaskbarReferenceRenderer.Build(_items, _currentIndex, _single,
-                    _light, _brandColors, factor, barHeight, _fonts);
+                    _light, _brandColors, _showIcon, factor, barHeight, _fonts);
                 _width = _layout.Width;
                 _height = _layout.Height;
                 _renderKey = key;
@@ -197,7 +199,7 @@ namespace DeviceBattery
             }
             Native.RECT barRect;
             bool parented = Native.GetWindowRect(Native.FindWindow("Shell_TrayWnd", null), out barRect);
-            int screenX = trayRect.Left - _width - 4 + AppSettings.Current.TaskbarOffsetX;
+            int screenX = trayRect.Left - _width - 10 + AppSettings.Current.TaskbarOffsetX;
             int screenY = trayRect.Top + (trayRect.Bottom - trayRect.Top - _height) / 2;
             _screenX = screenX;
             _screenY = screenY;
@@ -222,6 +224,7 @@ namespace DeviceBattery
         {
             return BuildRenderKey(_snapshot, _light, factor, barHeight) +
                 "|" + (_single ? "1" : "0") + (_brandColors ? "1" : "0") +
+                (_showIcon ? "1" : "0") +
                 "|" + _currentKey + "|" + _currentIndex;
         }
 
@@ -285,7 +288,6 @@ namespace DeviceBattery
         private void RefreshItems()
         {
             List<DeviceState> devices = DeviceVisibility.ConnectedDevices(_snapshot);
-            List<string> labels = TaskbarLabels.Short(devices, 3);
             List<TaskbarStripItem> items = new List<TaskbarStripItem>();
             for (int i = 0; i < devices.Count; i++)
             {
@@ -294,7 +296,6 @@ namespace DeviceBattery
                 item.Device = device;
                 item.Key = device.Id ?? "";
                 item.Glyph = GlyphFor(device);
-                item.Label = labels.Count > i ? labels[i] : "";
                 item.HasValue = device.HasValue;
                 item.Percent = device.HasValue ? device.PercentOrZero : -1;
                 item.PercentText = device.HasValue ? device.PercentOrZero.ToString() + "%" : "?";
@@ -420,20 +421,23 @@ namespace DeviceBattery
 
         private void EnsureFonts(float factor)
         {
-            int iconPx = Math.Max(1, (int)Math.Round(16 * factor));
+            int iconPx, textPx, boltPx;
+            TaskbarReferenceRenderer.FontSizes(factor, out iconPx, out textPx, out boltPx);
             if (_fonts.Icon != null && _fontPx == iconPx)
             {
                 return;
             }
-            _fonts.Dispose();
+            DisposeFonts();
             _fonts.Icon = MakeFont(iconPx, "Segoe Fluent Icons", "Segoe MDL2 Assets");
-            _fonts.Text = MakeFont(Math.Max(1, (int)Math.Round(13 * factor)),
-                "Segoe UI Variable Text", "Segoe UI");
-            _fonts.Bolt = MakeFont(Math.Max(1, (int)Math.Round(11 * factor)),
-                "Segoe Fluent Icons", "Segoe MDL2 Assets");
-            _fonts.Label = MakeFont(Math.Max(8, (int)Math.Round(7 * factor)),
-                "Segoe UI Variable Text", "Segoe UI");
+            _fonts.Text = MakeFont(textPx, "Segoe UI", "Segoe UI");
+            _fonts.Bolt = MakeFont(boltPx, "Segoe Fluent Icons", "Segoe MDL2 Assets");
             _fontPx = iconPx;
+        }
+
+        private void DisposeFonts()
+        {
+            _fonts.Dispose();
+            _fontPx = -1;
         }
 
         private static Font MakeFont(int size, string preferred, string fallback)
@@ -504,7 +508,7 @@ namespace DeviceBattery
             {
                 _check.Dispose();
                 DisposeWheel();
-                _fonts.Dispose();
+                DisposeFonts();
                 if (_card != null && !_card.IsDisposed) _card.Dispose();
             }
             base.Dispose(disposing);

@@ -62,6 +62,8 @@ namespace DeviceBattery
         public bool TaskbarWidgetDefaultMigrated = true;
         public bool TaskbarSingleDevice = true;
         public bool TaskbarBrandColors = false;
+        // 任务栏挂件显示内容：true = 设备图标 + 电量（默认）；false = 仅电量数字。
+        public bool TaskbarShowIcon = true;
         public int TaskbarOffsetX = 0;
         // 只回报电压的设备（ZOWIE）默认按「读不到」处理；用户显式开启后才按标定档位换算。
         public bool AllowVoltageEstimate = false;
@@ -996,6 +998,7 @@ namespace DeviceBattery
             }
             Current.TaskbarSingleDevice = GetBool(root, "taskbarSingleDevice", true);
             Current.TaskbarBrandColors = GetBool(root, "taskbarBrandColors", false);
+            Current.TaskbarShowIcon = GetBool(root, "taskbarShowIcon", true);
             Current.TaskbarOffsetX = GetInt(root, "taskbarOffsetX", 0);
             Current.AllowVoltageEstimate = GetBool(root, "allowVoltageEstimate", false);
             Current.PanelPositionSaved = GetBool(root, "panelPositionSaved", false);
@@ -1146,6 +1149,7 @@ namespace DeviceBattery
             root["taskbarWidgetDefaultMigrated"] = Current.TaskbarWidgetDefaultMigrated;
             root["taskbarSingleDevice"] = Current.TaskbarSingleDevice;
             root["taskbarBrandColors"] = Current.TaskbarBrandColors;
+            root["taskbarShowIcon"] = Current.TaskbarShowIcon;
             root["taskbarOffsetX"] = Current.TaskbarOffsetX;
             root["allowVoltageEstimate"] = Current.AllowVoltageEstimate;
             root["panelPositionSaved"] = Current.PanelPositionSaved;

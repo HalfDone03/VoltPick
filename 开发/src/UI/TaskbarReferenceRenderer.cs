@@ -11,7 +11,6 @@ namespace DeviceBattery
         public DeviceState Device;
         public string Key;
         public string Glyph;
-        public string Label;
         public string PercentText;
         public int Percent;
         public bool HasValue;
@@ -23,15 +22,18 @@ namespace DeviceBattery
         public TaskbarAccent Accent;
     }
 
+    /// <summary>
+    /// 一个设备槽位的排版结果。图标占一列，百分比整段占一个等宽列并左对齐：
+    /// 这样 70% 紧贴图标、5% 和 100% 又不会让整条挂件改宽度。
+    /// </summary>
     internal sealed class TaskbarStripBox
     {
         public int ItemIndex;
         public string Glyph;
-        public string Percent;
+        public string Text;
         public string Bolt;
-        public string Label;
         public Color GlyphColor;
-        public Color PercentColor;
+        public Color TextColor;
         public Color BoltColor;
         public bool ShowBar;
         public Color BarColor;
@@ -41,7 +43,6 @@ namespace DeviceBattery
         public Rectangle IconRect;
         public Rectangle TextRect;
         public Rectangle BoltRect;
-        public Rectangle LabelRect;
         public Rectangle BarRect;
     }
 
@@ -51,6 +52,7 @@ namespace DeviceBattery
         public int Height;
         public int CurrentIndex;
         public bool Single;
+        public bool ShowIcon;
         public List<TaskbarStripBox> Boxes = new List<TaskbarStripBox>();
 
         internal int HitTest(int x)
@@ -76,47 +78,68 @@ namespace DeviceBattery
         public Font Icon;
         public Font Text;
         public Font Bolt;
-        public Font Label;
 
         internal void Dispose()
         {
             if (Icon != null) { Icon.Dispose(); Icon = null; }
             if (Text != null) { Text.Dispose(); Text = null; }
             if (Bolt != null) { Bolt.Dispose(); Bolt = null; }
-            if (Label != null) { Label.Dispose(); Label = null; }
         }
     }
 
     /// <summary>
-    /// 参考项目 widget.cpp LayoutOf/PaintStrip 的移植：
-    /// 图标 16px、百分比 13px、固定数字格、图标间距 3px、低电/充电/休眠颜色、
-    /// 单设备固定宽度、品牌色图标 + 百分比下进度条。
-    /// 使用 GDI 文本绘制（TransparencyKey 路径），不依赖逐像素 alpha。
+    /// 任务栏挂件的排版与绘制。每个设备固定占「图标 + 百分比 + 充电标记」三段，
+    /// 百分比按最宽的「100%」量宽并左对齐，所以电量变化或滚轮换设备时整条宽度不跳。
+    /// showIcon=false 时去掉图标段，只显示百分比，间距单独收紧。
+    /// 绘制走 GDI 文本（TransparencyKey 路径），不依赖逐像素 alpha。
     /// </summary>
     internal static class TaskbarReferenceRenderer
     {
+        private const int DesignHeight = 40;
+        private const int DesignIconCell = 20;
+        private const int DesignInnerGap = 3;
+        private const int DesignBoltGap = 3;
         private const int DesignPadLeft = 6;
-        private const int DesignPadRight = 3;
-        private const int DesignIconGap = 3;
-        private const int DesignBoltGap = 2;
-        private const int DesignDeviceGap = 14;
-        private const int DesignBarRoom = 5;
+        private const int DesignPadRight = 6;
+        private const int DesignDeviceGap = 16;
+
+        private const int DesignIconFont = 16;
+        private const int DesignTextFont = 13;
+        private const int DesignBoltFont = 12;
+
+        private const TextFormatFlags LeftFlags =
+            TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
+            TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
 
         private const TextFormatFlags CenterFlags =
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
             TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
 
-        private const TextFormatFlags RightFlags =
-            TextFormatFlags.Right | TextFormatFlags.VerticalCenter |
-            TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
+        /// <summary>整条挂件的高度（像素）：按 DPI 放大，最少 24，最多 72。</summary>
+        internal static int HeightFor(float scale)
+        {
+            int height = (int)Math.Round(DesignHeight * scale);
+            if (height < 24) return 24;
+            if (height > 72) return 72;
+            return height;
+        }
+
+        /// <summary>百分比列宽度：按「100%」量一次，保证所有读数等宽。</summary>
+        internal static int TextCell(TaskbarFonts fonts, float scale)
+        {
+            int width = Measure("100%", fonts.Text).Width;
+            int minimum = Px(28, scale);
+            return Math.Max(minimum, width);
+        }
 
         internal static TaskbarStripLayout Build(List<TaskbarStripItem> items, int currentIndex,
-            bool single, bool light, bool brandColors, float scale, int height, TaskbarFonts fonts)
+            bool single, bool light, bool brandColors, bool showIcon, float scale, int height, TaskbarFonts fonts)
         {
             TaskbarStripLayout layout = new TaskbarStripLayout();
             layout.Single = single;
-            if (height < 24) height = 24;
-            if (height > 64) height = 64;
+            layout.ShowIcon = showIcon;
+            if (height < 24) height = HeightFor(scale);
+            if (height > 72) height = 72;
             layout.Height = height;
             if (items == null || items.Count == 0)
             {
@@ -128,64 +151,48 @@ namespace DeviceBattery
             }
             layout.CurrentIndex = currentIndex;
 
-            int padLeft = Px(DesignPadLeft, scale);
-            int padRight = Px(DesignPadRight, scale);
-            int iconGap = Px(DesignIconGap, scale);
-            int boltGap = Px(DesignBoltGap, scale);
-            int deviceGap = Px(DesignDeviceGap, scale);
-            int barRoom = Px(DesignBarRoom, scale);
-
-            int iconCell = Px(16, scale);
+            int iconCell = showIcon ? Px(DesignIconCell, scale) : 0;
+            int innerGap = showIcon ? Px(DesignInnerGap, scale) : 0;
+            int textCell = TextCell(fonts, scale);
             bool anyCharging = false;
             for (int i = 0; i < items.Count; i++)
             {
-                TaskbarStripItem item = items[i];
-                Size glyph = Measure(item.Glyph, fonts.Icon);
-                iconCell = Math.Max(iconCell, glyph.Width);
-                if (item.Charging && !item.Placeholder)
+                if (items[i].Charging && !items[i].Placeholder)
                 {
                     anyCharging = true;
                 }
             }
-            int textCell = Math.Max(Measure("100%", fonts.Text).Width, Measure("?", fonts.Text).Width);
-            if (textCell < Px(24, scale))
-            {
-                textCell = Px(24, scale);
-            }
-            int boltWidth = anyCharging ? Measure("\uE945", fonts.Bolt).Width : 0;
-            int itemWidth = iconCell + iconGap + textCell +
-                (anyCharging ? boltGap + boltWidth : 0);
+            int boltGap = anyCharging ? Px(DesignBoltGap, scale) : 0;
+            int boltCell = anyCharging
+                ? Math.Max(Px(10, scale), Measure("\uE945", fonts.Bolt).Width + Px(1, scale))
+                : 0;
 
-            if (single)
+            int slot = iconCell + innerGap + textCell + boltGap + boltCell;
+            int padLeft = Px(DesignPadLeft, scale);
+            int padRight = Px(DesignPadRight, scale);
+            int deviceGap = Px(DesignDeviceGap, scale);
+
+            int count = single ? 1 : items.Count;
+            layout.Width = padLeft + slot * count + deviceGap * (count - 1) + padRight;
+
+            for (int i = 0; i < count; i++)
             {
-                layout.Width = padLeft + itemWidth + padRight;
-                AddBox(layout, items, currentIndex, padLeft, iconCell, textCell,
-                    anyCharging, boltWidth, boltGap, light, brandColors, height, barRoom, fonts, scale);
-            }
-            else
-            {
-                layout.Width = padLeft + itemWidth * items.Count + deviceGap * (items.Count - 1) + padRight;
-                int x = padLeft;
-                for (int i = 0; i < items.Count; i++)
-                {
-                    AddBox(layout, items, i, x, iconCell, textCell,
-                        anyCharging, boltWidth, boltGap, light, brandColors, height, barRoom, fonts, scale);
-                    x += itemWidth + deviceGap;
-                }
+                int index = single ? currentIndex : i;
+                int left = padLeft + (slot + deviceGap) * i;
+                AddBox(layout, items[index], index, left, iconCell, innerGap, textCell,
+                    boltGap, boltCell, light, brandColors, height, scale);
             }
             return layout;
         }
 
-        private static void AddBox(TaskbarStripLayout layout, List<TaskbarStripItem> items, int index,
-            int x, int iconCell, int textCell, bool anyCharging, int boltWidth, int boltGap,
-            bool light, bool brandColors, int height, int barRoom, TaskbarFonts fonts, float scale)
+        private static void AddBox(TaskbarStripLayout layout, TaskbarStripItem item, int index, int left,
+            int iconCell, int innerGap, int textCell, int boltGap, int boltCell,
+            bool light, bool brandColors, int height, float scale)
         {
-            TaskbarStripItem item = items[index];
             TaskbarStripBox box = new TaskbarStripBox();
             box.ItemIndex = index;
-            box.Glyph = item.Glyph;
-            box.Percent = item.PercentText;
-            box.Label = item.Label;
+            box.Glyph = layout.ShowIcon ? item.Glyph : null;
+            box.Text = string.IsNullOrEmpty(item.PercentText) ? string.Empty : item.PercentText;
             box.Bolt = item.Charging && !item.Placeholder ? "\uE945" : null;
 
             Color foreground = light ? Color.Black : Color.White;
@@ -195,37 +202,37 @@ namespace DeviceBattery
             Color brand = TaskbarBrand.ColorFor(item.Accent, light);
 
             box.GlyphColor = brandColors && item.Accent != TaskbarAccent.None ? brand : foreground;
-            box.PercentColor = item.Low ? low : foreground;
-            box.BoltColor = item.Percent >= 100 ? charging : charging;
+            box.TextColor = item.Low ? low : foreground;
+            box.BoltColor = charging;
             if (item.Dim)
             {
                 box.GlyphColor = dim;
-                box.PercentColor = dim;
+                box.TextColor = dim;
                 box.BoltColor = dim;
             }
 
+            int x = left;
             box.IconRect = new Rectangle(x, 0, iconCell, height);
-            box.TextRect = new Rectangle(x + iconCell + Px(DesignIconGap, scale), 0, textCell, height);
-            box.BoltRect = new Rectangle(box.TextRect.Right + boltGap, 0,
-                Math.Max(0, boltWidth), height);
-            box.LabelRect = new Rectangle(box.IconRect.Right - Px(22, scale),
-                height - Px(11, scale), Px(21, scale), Px(10, scale));
-            box.HitLeft = x;
-            box.HitRight = anyCharging ? box.BoltRect.Right : box.TextRect.Right;
+            x += iconCell + innerGap;
+            box.TextRect = new Rectangle(x, 0, textCell, height);
+            x += textCell + boltGap;
+            box.BoltRect = new Rectangle(x, 0, boltCell, height);
+
+            box.HitLeft = left;
+            box.HitRight = left + iconCell + innerGap + textCell + boltGap + boltCell;
 
             if (brandColors && item.Accent != TaskbarAccent.None && item.HasValue && !item.Placeholder)
             {
                 box.ShowBar = true;
                 box.BarColor = item.Charging ? charging : (item.Low ? low : brand);
-                box.BarTrack = light ? Color.FromArgb(210, 210, 210) : Color.FromArgb(80, 80, 80);
-                int barHeight = Math.Max(1, Px(1, scale));
-                int barY = Math.Max(0, height - Px(2, scale) - barHeight);
-                box.BarRect = new Rectangle(box.TextRect.Left, barY, textCell, barHeight);
+                box.BarTrack = light ? Color.FromArgb(196, 196, 196) : Color.FromArgb(88, 88, 88);
+                int barHeight = Math.Max(2, Px(2, scale));
+                box.BarRect = new Rectangle(box.TextRect.Left, height - barHeight, textCell, barHeight);
             }
             else
             {
                 box.ShowBar = false;
-                box.BarRect = new Rectangle(box.TextRect.Left, height - barRoom, textCell, 0);
+                box.BarRect = Rectangle.Empty;
             }
             layout.Boxes.Add(box);
         }
@@ -244,20 +251,15 @@ namespace DeviceBattery
                     TextRenderer.DrawText(graphics, box.Glyph, fonts.Icon, box.IconRect,
                         box.GlyphColor, CenterFlags);
                 }
-                if (!string.IsNullOrEmpty(box.Percent))
+                if (!string.IsNullOrEmpty(box.Text))
                 {
-                    TextRenderer.DrawText(graphics, box.Percent, fonts.Text, box.TextRect,
-                        box.PercentColor, RightFlags);
+                    TextRenderer.DrawText(graphics, box.Text, fonts.Text, box.TextRect,
+                        box.TextColor, LeftFlags);
                 }
                 if (!string.IsNullOrEmpty(box.Bolt))
                 {
                     TextRenderer.DrawText(graphics, box.Bolt, fonts.Bolt, box.BoltRect,
                         box.BoltColor, CenterFlags);
-                }
-                if (!string.IsNullOrEmpty(box.Label))
-                {
-                    TextRenderer.DrawText(graphics, box.Label, fonts.Label, box.LabelRect,
-                        box.PercentColor, RightFlags);
                 }
                 if (box.ShowBar)
                 {
@@ -265,17 +267,8 @@ namespace DeviceBattery
                     {
                         graphics.FillRectangle(track, box.BarRect);
                     }
-                    int fillWidth = box.BarRect.Width;
-                    int percent = 0;
-                    if (layout.Boxes[i].Percent != null)
-                    {
-                        int end = box.Percent.IndexOf('%');
-                        string digits = end < 0 ? box.Percent : box.Percent.Substring(0, end);
-                        int.TryParse(digits, out percent);
-                    }
-                    if (percent < 0) percent = 0;
-                    if (percent > 100) percent = 100;
-                    fillWidth = Math.Max(percent > 0 ? 1 : 0, box.BarRect.Width * percent / 100);
+                    int percent = PercentOf(box.Text);
+                    int fillWidth = Math.Max(percent > 0 ? 1 : 0, box.BarRect.Width * percent / 100);
                     if (fillWidth > 0)
                     {
                         using (SolidBrush fill = new SolidBrush(box.BarColor))
@@ -286,6 +279,25 @@ namespace DeviceBattery
                     }
                 }
             }
+        }
+
+        /// <summary>从「95%」里取出 0..100；读不到时按 0 处理，不画进度。</summary>
+        internal static int PercentOf(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+            {
+                return 0;
+            }
+            int end = text.IndexOf('%');
+            string digits = end < 0 ? text : text.Substring(0, end);
+            int percent;
+            if (!int.TryParse(digits, out percent))
+            {
+                return 0;
+            }
+            if (percent < 0) return 0;
+            if (percent > 100) return 100;
+            return percent;
         }
 
         private static Size Measure(string text, Font font)
@@ -302,6 +314,14 @@ namespace DeviceBattery
         {
             int value = (int)Math.Round(design * scale);
             return value < 1 ? 1 : value;
+        }
+
+        /// <summary>挂件用到的字体尺寸，供 TaskbarWidget 建字体时复用。</summary>
+        internal static void FontSizes(float scale, out int icon, out int text, out int bolt)
+        {
+            icon = Px(DesignIconFont, scale);
+            text = Px(DesignTextFont, scale);
+            bolt = Px(DesignBoltFont, scale);
         }
     }
 }
