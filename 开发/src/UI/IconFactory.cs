@@ -797,7 +797,7 @@ namespace DeviceBattery
         /// 系统里没有这个字体就按下面的顺序退，最后一定落到 Segoe UI，不会画出空白图标。
         /// 键值同时用于 settings.json，改动要和 AppSettings.NormalizeIconFont / 设置页下拉框保持一致。
         /// </summary>
-        private static void DigitFont(string key, out string family, out FontStyle weight)
+        internal static void DigitFont(string key, out string family, out FontStyle weight)
         {
             if (string.IsNullOrEmpty(key) || string.Equals(key, "auto", StringComparison.OrdinalIgnoreCase))
             {

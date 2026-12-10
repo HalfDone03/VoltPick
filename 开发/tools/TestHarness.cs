@@ -31,8 +31,9 @@ internal static class TestHarness
     //         在线不算陈旧、不支持读电量不复现）
     //   + 2（从未读到过电量不显示、占位符时托盘显示）
     //   + 4（底色回落浅色偏亮、深色偏暗、比较容差、能区分）
-    //   + 3（进度解析无/带百分号、越界夹紧）= 564。
-    private const int ExpectedChecks = 564;
+    //   + 3（进度解析无/带百分号、越界夹紧）
+    //   + 5（数字大小三档字号差异、不影响图标字号、不同字体键给出不同字体、auto 回落）= 569。
+    private const int ExpectedChecks = 569;
 
     private static int _passed;
     private static int _failed;
@@ -2345,6 +2346,27 @@ internal static class TestHarness
         Check("进度解析无百分号", TaskbarReferenceRenderer.PercentOf("70") == 70, "70");
         Check("进度解析带百分号", TaskbarReferenceRenderer.PercentOf("70%") == 70, "70%");
         Check("进度解析越界夹紧", TaskbarReferenceRenderer.PercentOf("150") == 100, "150");
+
+        // 数字大小设置要真的影响挂件字号：三个档位必须给出不同字号。
+        int smallIcon, smallText, smallBolt, midIcon, midText, midBolt, bigIcon, bigText, bigBolt;
+        TaskbarReferenceRenderer.FontSizes(1f, 50, out smallIcon, out smallText, out smallBolt);
+        TaskbarReferenceRenderer.FontSizes(1f, 80, out midIcon, out midText, out midBolt);
+        TaskbarReferenceRenderer.FontSizes(1f, 100, out bigIcon, out bigText, out bigBolt);
+        Check("数字大小较小档更小", smallText < midText, smallText + "/" + midText);
+        Check("数字大小较大档更大", bigText > midText, bigText + "/" + midText);
+        Check("数字大小不影响图标字号", smallIcon == midIcon && midIcon == bigIcon,
+            smallIcon + "/" + midIcon + "/" + bigIcon);
+
+        // 字体设置：不同键必须给出不同字体族或字重，不能所有键都落到同一个字体。
+        string f1, f2;
+        FontStyle w1, w2;
+        IconFactory.DigitFont("impact", out f1, out w1);
+        IconFactory.DigitFont("yahei", out f2, out w2);
+        Check("不同字体键给出不同字体", !string.Equals(f1, f2, StringComparison.OrdinalIgnoreCase),
+            f1 + "/" + f2);
+        IconFactory.DigitFont("auto", out f1, out w1);
+        Check("auto 回落到 Black 档", string.Equals(f1, "Segoe UI Black", StringComparison.OrdinalIgnoreCase) ||
+            w1 == FontStyle.Bold, f1 + "/" + w1);
 
         // 底色采样：回落到主题色时必须是任务栏色而不是白/黑，
         // 且浅色主题明显比深色主题亮。

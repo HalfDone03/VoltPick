@@ -342,10 +342,38 @@ namespace DeviceBattery
         }
 
         /// <summary>挂件用到的字体尺寸，供 TaskbarWidget 建字体时复用。</summary>
+        /// <summary>
+        /// 按 DPI 和设置里的「数字大小」算三套字号。
+        /// digitPercent 沿用托盘那档语义：≤66 较小、≤80 标准、&gt;80 较大，
+        /// 这样用户在托盘上选的档位，挂件也跟着变。
+        /// </summary>
         internal static void FontSizes(float scale, out int icon, out int text, out int bolt)
         {
+            FontSizes(scale, 100, out icon, out text, out bolt);
+        }
+
+        internal static void FontSizes(float scale, int digitPercent, out int icon, out int text, out int bolt)
+        {
+            // 0 表示「不显示数字」：文字降到最小，靠图标表达。
+            int textDesign = DesignTextFont;
+            if (digitPercent <= 0)
+            {
+                textDesign = 9;
+            }
+            else if (digitPercent <= 66)
+            {
+                textDesign = DesignTextFont - 2;
+            }
+            else if (digitPercent <= 80)
+            {
+                textDesign = DesignTextFont - 1;
+            }
+            else if (digitPercent > 90)
+            {
+                textDesign = DesignTextFont + 1;
+            }
             icon = Px(DesignIconFont, scale);
-            text = Px(DesignTextFont, scale);
+            text = Px(textDesign, scale);
             bolt = Px(DesignBoltFont, scale);
         }
     }

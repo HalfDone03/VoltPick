@@ -48,6 +48,8 @@ namespace DeviceBattery
         private bool _showIcon = true;
         private TaskbarFonts _fonts = new TaskbarFonts();
         private int _fontPx = -1;
+        private int _textPx = -1;
+        private string _fontKey = "auto";
         private TaskbarWheelHook _wheel;
         // 分层窗口（逐像素 alpha）用于抗锯齿文字；提交失败时退回色键路径。
         // 挂件当前是否有真实内容（不是那个空占位符）。托盘可见性跟着它走。
@@ -290,6 +292,8 @@ namespace DeviceBattery
             return BuildRenderKey(_snapshot, _light, factor, barHeight) +
                 "|" + (_single ? "1" : "0") + (_brandColors ? "1" : "0") +
                 (_showIcon ? "1" : "0") +
+                "|" + (AppSettings.Current.IconFont ?? "auto") +
+                "|" + AppSettings.Current.DigitPercent +
                 "|" + _currentKey + "|" + _currentIndex;
         }
 
@@ -518,16 +522,39 @@ namespace DeviceBattery
         private void EnsureFonts(float factor)
         {
             int iconPx, textPx, boltPx;
-            TaskbarReferenceRenderer.FontSizes(factor, out iconPx, out textPx, out boltPx);
-            if (_fonts.Icon != null && _fontPx == iconPx)
+            int digitPercent = AppSettings.Current.DigitPercent;
+            TaskbarReferenceRenderer.FontSizes(factor, digitPercent, out iconPx, out textPx, out boltPx);
+            // 字体和数字大小也参与指纹：用户改了必须重建，否则挂件永远是同一个字。
+            string fontKey = (AppSettings.Current.IconFont ?? "auto") + "|" + digitPercent;
+            if (_fonts.Icon != null && _fontPx == iconPx && _textPx == textPx &&
+                string.Equals(_fontKey, fontKey, StringComparison.Ordinal))
             {
                 return;
             }
             DisposeFonts();
             _fonts.Icon = MakeFont(iconPx, "Segoe Fluent Icons", "Segoe MDL2 Assets");
-            _fonts.Text = MakeFont(textPx, "Segoe UI", "Segoe UI");
+            _fonts.Text = MakeTextFont(textPx, fontKey);
             _fonts.Bolt = MakeFont(boltPx, "Segoe Fluent Icons", "Segoe MDL2 Assets");
             _fontPx = iconPx;
+            _textPx = textPx;
+            _fontKey = fontKey;
+        }
+
+        /// <summary>
+        /// 按设置里的「数字字体」建字体。复用 IconFactory.DigitFont 的选字逻辑，
+        /// 托盘和挂件才不会一个换字体一个不换。
+        /// </summary>
+        private static Font MakeTextFont(int size, string fontKey)
+        {
+            string family;
+            FontStyle weight;
+            IconFactory.DigitFont(fontKey, out family, out weight);
+            try { return new Font(family, size, weight, GraphicsUnit.Pixel); }
+            catch (Exception)
+            {
+                try { return new Font("Segoe UI", size, FontStyle.Regular, GraphicsUnit.Pixel); }
+                catch (Exception) { return new Font(FontFamily.GenericSansSerif, size); }
+            }
         }
 
         private void DisposeFonts()
