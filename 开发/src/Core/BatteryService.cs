@@ -407,10 +407,12 @@ namespace DeviceBattery
                     keyboards = _cachedKeyboards;
                     if (atk != null)
                     {
-                        atkIdentity = _atk.Identify(atk);
+                        // 型号按接收器序列号缓存；缓存命中时不再每 15 分钟问一次鼠标，
+                        // 避免把休眠中的鼠标反复唤醒、也省掉每次发现约 1.5 秒的等待。
+                        atkIdentity = AppSettings.FindKnownAtkIdentity(atk.SerialNumber);
                         if (atkIdentity == null)
                         {
-                            atkIdentity = AppSettings.FindKnownAtkIdentity(atk.SerialNumber);
+                            atkIdentity = _atk.Identify(atk);
                         }
                     }
                 }
@@ -447,14 +449,12 @@ namespace DeviceBattery
                     }
                     if (atk != null)
                     {
-                        // 接收器产品名只是“Wireless mouse 8k NANO dongle-L”，
-                        // 这里再问一次鼠标本体，拿到真实型号和稳定身份。
-                        atkIdentity = _atk.Identify(atk);
+                        // 接收器产品名只是“Wireless mouse 8k NANO dongle-L”，第一次接上时
+                        // 再问鼠标本体拿真实型号；之后按接收器序列号复用缓存。
+                        atkIdentity = AppSettings.FindKnownAtkIdentity(atk.SerialNumber);
                         if (atkIdentity == null)
                         {
-                            // 鼠标休眠时查询可能失败，但之前的真实型号记录仍在；
-                            // 不能退回接收器哈希 ID，否则会生成重复设备。
-                            atkIdentity = AppSettings.FindKnownAtkIdentity(atk.SerialNumber);
+                            atkIdentity = _atk.Identify(atk);
                         }
                     }
 

@@ -152,8 +152,8 @@ namespace DeviceBattery
                 {
                     Dictionary<string, object> error = new Dictionary<string, object>();
                     error["error"] = message;
-                    string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "device-battery-once.json");
-                    File.WriteAllText(path, new JavaScriptSerializer().Serialize(error), new UTF8Encoding(false));
+                    string ignoredText;
+                    WriteOnceJson(error, out ignoredText);
                 }
                 catch (Exception)
                 {
@@ -257,11 +257,14 @@ namespace DeviceBattery
                 }
                 root["devices"] = devices;
 
-                JavaScriptSerializer json = new JavaScriptSerializer();
-                string text = json.Serialize(root);
-                string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "device-battery-once.json");
-                File.WriteAllText(path, text, new UTF8Encoding(false));
+                string text;
+                string path = WriteOnceJson(root, out text);
                 Console.WriteLine(text);
+                if (string.IsNullOrEmpty(path))
+                {
+                    Console.Error.WriteLine("--once 结果无法写盘（exe 目录和配置目录都不可写）。");
+                    return 3;
+                }
                 return anyPercent ? 0 : (snapshot.Devices.Count > 0 ? 1 : 2);
             }
             catch (Exception ex)
@@ -271,8 +274,8 @@ namespace DeviceBattery
                 {
                     Dictionary<string, object> error = new Dictionary<string, object>();
                     error["error"] = ex.ToString();
-                    string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "device-battery-once.json");
-                    File.WriteAllText(path, new JavaScriptSerializer().Serialize(error), new UTF8Encoding(false));
+                    string ignoredText;
+                    WriteOnceJson(error, out ignoredText);
                 }
                 catch (Exception)
                 {
@@ -285,6 +288,38 @@ namespace DeviceBattery
                 {
                     service.Dispose();
                 }
+            }
+        }
+
+        /// <summary>
+        /// --once 的 JSON 默认写 exe 同目录；安装在 Program Files 这类只读位置时
+        /// 回退到配置目录，避免“读到了电量却因为写不了文件而失败”。
+        /// </summary>
+        private static string WriteOnceJson(Dictionary<string, object> root, out string text)
+        {
+            text = new JavaScriptSerializer().Serialize(root);
+            string primary = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "device-battery-once.json");
+            try
+            {
+                File.WriteAllText(primary, text, new UTF8Encoding(false));
+                return primary;
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("--once 写 exe 目录失败，改试配置目录：" + ex.Message);
+            }
+            try
+            {
+                string folder = AppSettings.ConfigDirectory;
+                Directory.CreateDirectory(folder);
+                string fallback = Path.Combine(folder, "device-battery-once.json");
+                File.WriteAllText(fallback, text, new UTF8Encoding(false));
+                return fallback;
+            }
+            catch (Exception ex)
+            {
+                Log.Error("--once 写配置目录失败：" + ex.Message);
+                return null;
             }
         }
 

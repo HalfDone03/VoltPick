@@ -39,6 +39,9 @@ namespace DeviceBattery
         private readonly Func<BatterySnapshot> _snapshotProvider;
         private string _selectedId;
         private float _scale = 1f;
+        // 历史页每 30 秒自动刷新；内容没变时不要清空/重填设备下拉，否则会和用户操作抢焦点。
+        private int _lastRevision = -1;
+        private bool _refreshingList;
 
         public HistoryForm(string initialDeviceId, BatterySnapshot snapshot = null)
             : this(initialDeviceId, snapshot, null)
@@ -75,7 +78,13 @@ namespace DeviceBattery
             _devices.FlatStyle = FlatStyle.Flat;
             _devices.BackColor = Theme.Input;
             _devices.ForeColor = Theme.Text;
-            _devices.SelectedIndexChanged += delegate { UpdateChart(); };
+            _devices.SelectedIndexChanged += delegate
+            {
+                if (!_refreshingList)
+                {
+                    UpdateChart();
+                }
+            };
             Controls.Add(_devices);
 
             _rangeLabel = MakeLabel("范围");
@@ -94,7 +103,7 @@ namespace DeviceBattery
             Controls.Add(_range);
 
             _refresh = MakeButton("刷新");
-            _refresh.Click += delegate { RefreshData(); };
+            _refresh.Click += delegate { RefreshData(true); };
             Controls.Add(_refresh);
 
             _export = MakeButton("导出 CSV");
@@ -141,14 +150,14 @@ namespace DeviceBattery
             {
                 if (Visible && !_devices.DroppedDown)
                 {
-                    RefreshData();
+                    RefreshData(false);
                 }
             };
 
             Load += delegate
             {
                 ApplyDpiLayout();
-                RefreshData();
+                RefreshData(true);
                 _timer.Start();
             };
             FormClosed += delegate
@@ -378,6 +387,26 @@ namespace DeviceBattery
 
         private void RefreshData()
         {
+            RefreshData(false);
+        }
+
+        /// <summary>
+        /// force=true 用于用户点「刷新」和首次加载；定时器用 false，
+        /// 历史修订号没变时只更新统计页读数，不重建设备下拉（避免每 30 秒闪一下）。
+        /// </summary>
+        private void RefreshData(bool force)
+        {
+            int revision = BatteryHistory.Revision;
+            if (!force && revision == _lastRevision && _devices.Items.Count > 0)
+            {
+                if (_range.SelectedIndex == 2)
+                {
+                    UpdateChart();
+                }
+                return;
+            }
+            _lastRevision = revision;
+
             string selected = _selectedId;
             if (_devices.SelectedItem != null)
             {
@@ -388,52 +417,66 @@ namespace DeviceBattery
                 }
             }
 
-            _series = BatteryHistory.GetSeries();
-            _devices.BeginUpdate();
-            _devices.Items.Clear();
-            for (int i = 0; i < _series.Count; i++)
+            _refreshingList = true;
+            try
             {
-                BatteryHistorySeries series = _series[i];
-                string text = series.Name;
-                if (!string.IsNullOrEmpty(series.Category))
+                _series = BatteryHistory.GetSeries();
+                _devices.BeginUpdate();
+                try
                 {
-                    text += " · " + series.Category;
-                }
-                _devices.Items.Add(new HistoryChoice(text, series));
-            }
-            _devices.EndUpdate();
-
-            if (_devices.Items.Count == 0)
-            {
-                _devices.Enabled = false;
-                _chart.Series = null;
-                _summary.Text = "还没有历史数据";
-                _note.Text = BatteryHistory.Enabled
-                    ? "连接设备并成功读取一次电量后，这里会自动开始记录。"
-                    : "历史记录已关闭；把 settings.json 里的 historyEnabled 改成 true 并重启即可开启。";
-                _clear.Enabled = false;
-                _export.Enabled = false;
-                _chart.Invalidate();
-                return;
-            }
-
-            _devices.Enabled = true;
-            _clear.Enabled = true;
-            _export.Enabled = true;
-            int index = 0;
-            if (!string.IsNullOrEmpty(selected))
-            {
-                for (int i = 0; i < _devices.Items.Count; i++)
-                {
-                    HistoryChoice choice = _devices.Items[i] as HistoryChoice;
-                    if (choice != null && string.Equals(choice.Series.Id, selected, StringComparison.Ordinal))
+                    _devices.Items.Clear();
+                    for (int i = 0; i < _series.Count; i++)
                     {
-                        index = i;
-                        break;
+                        BatteryHistorySeries series = _series[i];
+                        string text = series.Name;
+                        if (!string.IsNullOrEmpty(series.Category))
+                        {
+                            text += " · " + series.Category;
+                        }
+                        _devices.Items.Add(new HistoryChoice(text, series));
                     }
                 }
+                finally
+                {
+                    _devices.EndUpdate();
+                }
+
+                if (_devices.Items.Count == 0)
+                {
+                    _devices.Enabled = false;
+                    _chart.Series = null;
+                    _summary.Text = "还没有历史数据";
+                    _note.Text = BatteryHistory.Enabled
+                        ? "连接设备并成功读取一次电量后，这里会自动开始记录。"
+                        : "历史记录已关闭；把 settings.json 里的 historyEnabled 改成 true 并重启即可开启。";
+                    _clear.Enabled = false;
+                    _export.Enabled = false;
+                    _chart.Invalidate();
+                    return;
+                }
+
+                _devices.Enabled = true;
+                _clear.Enabled = true;
+                _export.Enabled = true;
+                int index = 0;
+                if (!string.IsNullOrEmpty(selected))
+                {
+                    for (int i = 0; i < _devices.Items.Count; i++)
+                    {
+                        HistoryChoice choice = _devices.Items[i] as HistoryChoice;
+                        if (choice != null && string.Equals(choice.Series.Id, selected, StringComparison.Ordinal))
+                        {
+                            index = i;
+                            break;
+                        }
+                    }
+                }
+                _devices.SelectedIndex = index;
             }
-            _devices.SelectedIndex = index;
+            finally
+            {
+                _refreshingList = false;
+            }
             UpdateChart();
         }
 
@@ -565,7 +608,7 @@ namespace DeviceBattery
             {
                 _devices.SelectedIndex = -1;
             }
-            RefreshData();
+            RefreshData(true);
         }
 
         /// <summary>导出当前设备、当前范围的采样为 CSV；UTF-8 BOM 让 Excel 直接认中文。</summary>

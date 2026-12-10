@@ -1576,6 +1576,11 @@ namespace DeviceBattery
                 }
                 if (!Theme.ApplyIfSystemChanged())
                 {
+                    // 应用主题没变（例如只改了任务栏颜色/透明度）时，任务栏条仍要跟随系统明暗。
+                    if (_taskbarWidget != null && !_taskbarWidget.IsDisposed)
+                    {
+                        _taskbarWidget.RefreshTheme();
+                    }
                     return;
                 }
                 ThemeMenu.Apply(_menu);

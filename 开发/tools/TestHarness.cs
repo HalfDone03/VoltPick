@@ -15,8 +15,9 @@ internal static class TestHarness
     // 所以把期望条数也钉死：新增/删除断言后必须同步改这里。
     // 305（基线）+ 23（键盘）+ 38（耳机）+ 23（鼠标）+ 10（手柄）+ 7（AirPods）
     //   + 19（历史统计）+ 5（新增设置项）+ 31（任务栏显示含托盘色）+ 8（托盘类别图标）
-    //   + 35（v1.1：档位/CSV/卡片动作/命中/增量发现/渲染指纹/报告路径/顺序）= 511。
-    private const int ExpectedChecks = 511;
+    //   + 35（v1.1：档位/CSV/卡片动作/命中/增量发现/渲染指纹/报告路径/顺序）= 511
+    //   + 2（历史修订号：采样递增、同值不递增，供历史页跳过无变化的 30 秒重建）= 513。
+    private const int ExpectedChecks = 513;
 
     private static int _passed;
     private static int _failed;
@@ -1102,15 +1103,22 @@ internal static class TestHarness
             historyDevice.LastReading.Percent = 80;
             historyDevice.LastReading.Charging = false;
             DateTime historyStart = new DateTime(2026, 10, 19, 10, 0, 0);
+            int revisionBefore = BatteryHistory.Revision;
             BatteryHistory.Record(historyDevice, historyStart);
             BatteryHistory.Record(historyDevice, historyStart.AddMinutes(1));
             Check("历史采样去重", BatteryHistory.CountSamples() == 1,
                 BatteryHistory.CountSamples().ToString());
+            Check("历史修订号随采样递增", BatteryHistory.Revision > revisionBefore,
+                BatteryHistory.Revision.ToString());
 
             historyDevice.LastReading.Percent = 79;
             BatteryHistory.Record(historyDevice, historyStart.AddMinutes(2));
             Check("历史电量变化新增采样", BatteryHistory.CountSamples() == 2,
                 BatteryHistory.CountSamples().ToString());
+            int revisionAfterChange = BatteryHistory.Revision;
+            BatteryHistory.Record(historyDevice, historyStart.AddMinutes(3));
+            Check("历史同值不上修订号", BatteryHistory.Revision == revisionAfterChange &&
+                BatteryHistory.CountSamples() == 2, BatteryHistory.Revision.ToString());
 
             BatteryHistorySeries historySeries = BatteryHistory.GetSeries("test:history");
             Check("历史按设备读取", historySeries != null && historySeries.Samples.Count == 2,

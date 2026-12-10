@@ -143,6 +143,14 @@ namespace DeviceBattery
             new Dictionary<string, HistorySampleGate>(StringComparer.Ordinal);
         private static BatteryHistoryData _data;
         private static string _loadedPath;
+        // 采样/清空时递增；历史页据此跳过“数据没变”的 30 秒定时重建。
+        private static int _revision;
+
+        /// <summary>当前历史内容的修订号。只在采样写入、删除设备历史、清空时变化。</summary>
+        public static int Revision
+        {
+            get { lock (Gate) { return _revision; } }
+        }
 
         public static bool Enabled
         {
@@ -160,6 +168,7 @@ namespace DeviceBattery
             {
                 _data = null;
                 _loadedPath = null;
+                _revision = 0;
                 Gates.Clear();
             }
         }
@@ -209,6 +218,7 @@ namespace DeviceBattery
                 sample.Percent = percent;
                 sample.Charging = charging;
                 series.Samples.Add(sample);
+                _revision++;
 
                 PruneAll(data, seconds);
                 SaveLocked(data);
@@ -298,6 +308,7 @@ namespace DeviceBattery
                 }
                 data.Series.RemoveAt(index);
                 Gates.Remove(id);
+                _revision++;
                 SaveLocked(data);
                 return true;
             }
@@ -309,6 +320,7 @@ namespace DeviceBattery
             {
                 _data = new BatteryHistoryData();
                 _loadedPath = FilePath;
+                _revision++;
                 Gates.Clear();
                 string[] files = new string[]
                 {
