@@ -50,6 +50,8 @@ namespace DeviceBattery
         // 分层窗口（逐像素 alpha）用于抗锯齿文字；提交失败时退回色键路径。
         private bool _layered;
         private Bitmap _composed;
+        // 挂件当前是否有真实内容（不是那个空占位符）。托盘可见性跟着它走。
+        private bool _hasContent;
 
         public TaskbarWidget()
         {
@@ -125,6 +127,12 @@ namespace DeviceBattery
             DisposeWheel();
             HideCard();
             Hide();
+        }
+
+        /// <summary>挂件现在是否画得出真实电量（含变淡的上次读数）。</summary>
+        public bool HasContent
+        {
+            get { return _hasContent; }
         }
 
         public void SetSnapshot(BatterySnapshot snapshot)
@@ -383,7 +391,12 @@ namespace DeviceBattery
 
         private void RefreshItems()
         {
-            List<DeviceState> devices = DeviceVisibility.ConnectedDevices(_snapshot);
+            // 设备休眠/暂时不响应时 ConnectedDevices 会返回空，挂件就只剩占位符，
+            // 看起来就是「电量只闪一下就不见了」。这里退一步：只要最近还读到过电量，
+            // 就把上次的值继续画出来（变淡），超过陈旧窗口才真的放弃。
+            List<DeviceState> devices = TaskbarItemFallback.Select(
+                _snapshot == null ? null : _snapshot.Devices,
+                DateTime.Now, TaskbarItemFallback.DefaultStaleWindowMinutes);
             List<TaskbarStripItem> items = new List<TaskbarStripItem>();
             for (int i = 0; i < devices.Count; i++)
             {
@@ -399,12 +412,14 @@ namespace DeviceBattery
                 item.Low = TaskbarStripStyle.IsLow(device);
                 item.Dim = device.Status == DeviceStatus.Sleeping ||
                            device.Status == DeviceStatus.Stale ||
-                           device.Status == DeviceStatus.Offline;
+                           device.Status == DeviceStatus.Offline ||
+                           TaskbarItemFallback.IsStale(device);
                 item.Bluetooth = device.Transport == TransportKind.BluetoothLe ||
                                  device.Transport == TransportKind.BluetoothClassic;
                 item.Accent = TaskbarBrand.For(device);
                 items.Add(item);
             }
+            _hasContent = items.Count > 0;
             if (items.Count == 0)
             {
                 TaskbarStripItem empty = new TaskbarStripItem();

@@ -25,8 +25,11 @@ internal static class TestHarness
     //   − 2（删掉重复的 taskbarShowIcon 往返/默认断言）
     //   − 2（删掉基于 taskbarShowIcon 的覆盖式迁移断言）
     //   + 4（旧键不覆盖 digits/device、重启后保留、旧配置默认纯数字）
-    //   + 4（托盘可见性：挂件显示时隐藏、失败时显示、关闭时显示、分开显示不受影响）= 548。
-    private const int ExpectedChecks = 548;
+    //   + 4（托盘可见性：挂件显示时隐藏、失败时显示、关闭时显示、分开显示不受影响）
+    //   + 1（挂件无内容时托盘显示）
+    //   + 6（设备休眠保留上次读数、标记陈旧、超窗口不显示、优先在线设备、
+    //         在线不算陈旧、不支持读电量不复现）= 555。
+    private const int ExpectedChecks = 555;
 
     private static int _passed;
     private static int _failed;
@@ -2186,10 +2189,15 @@ internal static class TestHarness
         }
 
         // 托盘可见性由挂件状态决定：挂件在时隐藏托盘，避免同一个电量出现两次。
-        Check("挂件显示时隐藏托盘", !TrayIconPolicy.ShowTrayIcon("aggregate", true, false), "hidden");
-        Check("挂件失败时显示托盘", TrayIconPolicy.ShowTrayIcon("aggregate", true, true), "shown");
-        Check("挂件关闭时显示托盘", TrayIconPolicy.ShowTrayIcon("aggregate", false, false), "shown");
-        Check("分开显示不受挂件影响", TrayIconPolicy.ShowTrayIcon("separate", true, false), "shown");
+        Check("挂件显示时隐藏托盘", !TrayIconPolicy.ShowTrayIcon("aggregate", true, false, true), "hidden");
+        Check("挂件失败时显示托盘", TrayIconPolicy.ShowTrayIcon("aggregate", true, true, true), "shown");
+        Check("挂件关闭时显示托盘", TrayIconPolicy.ShowTrayIcon("aggregate", false, false, false), "shown");
+        Check("分开显示不受挂件影响", TrayIconPolicy.ShowTrayIcon("separate", true, false, true), "shown");
+        // 挂件退化成空占位符时必须把托盘图标放回来，否则两边都看不到电量。
+        Check("挂件无内容时显示托盘", TrayIconPolicy.ShowTrayIcon("aggregate", true, false, false), "shown");
+
+        // 设备休眠时保留上次读数：挂件不能因为 ConnectedDevices 变空就只剩占位符。
+        CheckTaskbarFallback();
 
         Check("滚轮循环", TaskbarCycle.Next(1, 3, -1) == 0 &&
             TaskbarCycle.Next(1, 3, 1) == 2 && TaskbarCycle.Next(0, 3, -1) == 2,
@@ -2251,6 +2259,70 @@ internal static class TestHarness
             AppSettings.Current = new SettingsData();
             try { Directory.Delete(directory, true); } catch (Exception) { }
         }
+    }
+
+    /// <summary>
+    /// 挂件在设备休眠时的兜底：保留上次读数并变淡，超过陈旧窗口才放弃。
+    /// 这是「电量只闪一下就不见了」那个 bug 的回归断言。
+    /// </summary>
+    private static void CheckTaskbarFallback()
+    {
+        DateTime now = new DateTime(2026, 12, 11, 12, 0, 0);
+
+        DeviceState sleeping = new DeviceState();
+        sleeping.Id = "atk:1-1.37";
+        sleeping.DisplayName = "ATK 鼠标";
+        sleeping.Connected = true;
+        sleeping.BatterySupported = true;
+        sleeping.Status = DeviceStatus.Sleeping;
+        sleeping.LastSeen = now.AddMinutes(-2);
+        sleeping.LastReading.Percent = 70;
+
+        DeviceState online = new DeviceState();
+        online.Id = "atk:2-1.37";
+        online.DisplayName = "在线鼠标";
+        online.Connected = true;
+        online.BatterySupported = true;
+        online.Status = DeviceStatus.Online;
+        online.LastSeen = now;
+        online.LastReading.Percent = 55;
+
+        // 休眠设备本身不可见，但最近有读数 → 保留显示且变淡。
+        List<DeviceState> onlySleeping = TaskbarItemFallback.Select(
+            new List<DeviceState> { sleeping }, now, 30);
+        Check("休眠设备保留上次读数", onlySleeping.Count == 1 && onlySleeping[0].PercentOrZero == 70,
+            onlySleeping.Count + "/70");
+        Check("保留的读数标记为陈旧", TaskbarItemFallback.IsStale(sleeping), "stale");
+
+        // 超过陈旧窗口 → 不再显示。
+        DeviceState ancient = new DeviceState();
+        ancient.Id = "atk:3-1.37";
+        ancient.Connected = true;
+        ancient.BatterySupported = true;
+        ancient.Status = DeviceStatus.Sleeping;
+        ancient.LastSeen = now.AddMinutes(-45);
+        ancient.LastReading.Percent = 40;
+        List<DeviceState> expired = TaskbarItemFallback.Select(
+            new List<DeviceState> { ancient }, now, 30);
+        Check("超过陈旧窗口不再显示", expired.Count == 0, expired.Count.ToString());
+
+        // 有在线设备时优先用在线设备，不会被休眠设备顶掉。
+        List<DeviceState> mixed = TaskbarItemFallback.Select(
+            new List<DeviceState> { sleeping, online }, now, 30);
+        Check("优先用在线设备", mixed.Count == 1 && mixed[0].Id == "atk:2-1.37",
+            mixed.Count + "/" + mixed[0].Id);
+        Check("在线设备不算陈旧", !TaskbarItemFallback.IsStale(online), "fresh");
+
+        // 完全不支持读电量的设备不借这条路复活。
+        DeviceState unsupported = new DeviceState();
+        unsupported.Id = "hid:4";
+        unsupported.Connected = true;
+        unsupported.BatterySupported = false;
+        unsupported.Status = DeviceStatus.Sleeping;
+        unsupported.LastSeen = now.AddMinutes(-1);
+        List<DeviceState> none = TaskbarItemFallback.Select(
+            new List<DeviceState> { unsupported }, now, 30);
+        Check("不支持读电量的设备不复现", none.Count == 0, none.Count.ToString());
     }
 
     /// <summary>
