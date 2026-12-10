@@ -402,7 +402,7 @@ namespace DeviceBattery
             return removed || historyRemoved;
         }
 
-        public static void SetDeviceName(string id, string name, int order)
+        public static void SetDeviceName(string id, string name)
         {
             if (string.IsNullOrEmpty(id))
             {
@@ -418,7 +418,8 @@ namespace DeviceBattery
                 {
                     Current.DeviceNames[id] = name.Trim();
                 }
-                Current.DeviceOrder[id] = order;
+                // 重命名只改名字，不碰 DeviceOrder：以前这里写死 order=0，
+                // 会把用户/旧版本排好的顺序重置，面板和分开显示的托盘图标顺序跟着变。
                 // 由调用方批量设置完后统一 Save，避免设备列表每行都写一次 JSON。
             }
         }
@@ -943,7 +944,7 @@ namespace DeviceBattery
             Current.RefreshMinutes = NormalizeRefresh(GetInt(root, "refreshMinutes", 10));
             Current.PauseWhenIdle = GetBool(root, "pauseWhenIdle", true);
             Current.LowBatteryWarning = GetBool(root, "lowBatteryWarning", true);
-            Current.WarnLevels = NormalizeLevels(GetIntList(root, "warnLevels"));
+            Current.WarnLevels = NormalizeWarnLevels(GetIntList(root, "warnLevels"));
             Current.DndEnabled = GetBool(root, "dndEnabled", false);
             Current.DndStart = GetString(root, "dndStart", "23:00");
             Current.DndEnd = GetString(root, "dndEnd", "07:00");
@@ -1084,7 +1085,7 @@ namespace DeviceBattery
                             continue;
                         }
                         WarnState state = new WarnState();
-                        state.Levels = NormalizeLevels(GetIntList(warning, "levels"));
+                        state.Levels = NormalizeWarnLevels(GetIntList(warning, "levels"));
                         state.LastPercent = GetInt(warning, "lastPercent", -1);
                         state.Timestamp = ParseDate(GetString(warning, "timestamp", ""));
                         Current.WarnStates[pair.Key] = state;
@@ -1196,14 +1197,18 @@ namespace DeviceBattery
             return Clamp(minutes, 1, 1440);
         }
 
-        private static List<int> NormalizeLevels(List<int> levels)
+        /// <summary>
+        /// 低电提醒档位：只保留 1–100 的整数、去重、降序。
+        /// 空集合（旧配置、手改坏的文件）回退到默认四档；设置页也走这一条，
+        /// 避免把空数组写进 settings.json 后重启又悄悄变回默认。
+        /// </summary>
+        internal static List<int> NormalizeWarnLevels(IEnumerable<int> levels)
         {
             List<int> result = new List<int>();
             if (levels != null)
             {
-                for (int i = 0; i < levels.Count; i++)
+                foreach (int value in levels)
                 {
-                    int value = levels[i];
                     if (value > 0 && value <= 100 && !result.Contains(value))
                     {
                         result.Add(value);

@@ -743,9 +743,14 @@ namespace DeviceBattery
             try
             {
                 string text = ListenTool.Run(vid, pid, 15000);
-                string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory,
-                    "listen-" + ListenTool.Hex4(vid) + "-" + ListenTool.Hex4(pid) + ".txt");
-                File.WriteAllText(path, text, new UTF8Encoding(false));
+                string writeError;
+                string path = ListenTool.SaveReport(vid, pid, text, out writeError);
+                if (string.IsNullOrEmpty(path))
+                {
+                    MessageBox.Show(this, "探测结果写盘失败：" + (writeError ?? "未知错误"),
+                        "VoltPick", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return;
+                }
                 try { System.Diagnostics.Process.Start("notepad.exe", "\"" + path + "\""); }
                 catch (Exception) { MessageBox.Show(this, "结果已写到：\\n" + path, "VoltPick"); }
             }

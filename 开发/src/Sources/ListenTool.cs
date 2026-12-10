@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Text;
 using System.Threading;
 
@@ -38,6 +39,74 @@ namespace DeviceBattery
         internal static string Hex4(int value)
         {
             return value.ToString("X4", CultureInfo.InvariantCulture);
+        }
+
+        /// <summary>
+        /// 探测报告默认放在配置目录的 reports 子目录：exe 可能放在 Program Files
+        /// 这类只读位置，以前的“写到 exe 旁边”会直接失败。
+        /// </summary>
+        internal static string DefaultReportDirectory
+        {
+            get { return Path.Combine(AppSettings.ConfigDirectory, "reports"); }
+        }
+
+        internal static string BuildReportPath(int vid, int pid, string directory)
+        {
+            string folder = string.IsNullOrEmpty(directory) ? DefaultReportDirectory : directory;
+            return Path.Combine(folder,
+                "listen-" + Hex4(vid) + "-" + Hex4(pid) + ".txt");
+        }
+
+        /// <summary>写入一个目录；路径和错误都通过 out 返回，不抛异常给 UI。</summary>
+        internal static bool TryWriteReport(int vid, int pid, string text, string directory,
+            out string path, out string error)
+        {
+            path = null;
+            error = null;
+            try
+            {
+                if (string.IsNullOrEmpty(directory))
+                {
+                    error = "报告目录为空";
+                    return false;
+                }
+                Directory.CreateDirectory(directory);
+                string target = BuildReportPath(vid, pid, directory);
+                File.WriteAllText(target, text ?? "", new UTF8Encoding(false));
+                path = target;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+        }
+
+        /// <summary>
+        /// 先写配置目录，失败再回退 exe 同目录；返回实际路径，全部失败时返回 null。
+        /// 两个目录都失败时 error 里带上最后一次失败原因。
+        /// </summary>
+        internal static string SaveReport(int vid, int pid, string text, out string error)
+        {
+            error = null;
+            string path;
+            string firstError;
+            string primary = DefaultReportDirectory;
+            if (TryWriteReport(vid, pid, text, primary, out path, out firstError))
+            {
+                return path;
+            }
+            string fallback = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "reports");
+            if (TryWriteReport(vid, pid, text, fallback, out path, out error))
+            {
+                return path;
+            }
+            if (string.IsNullOrEmpty(error))
+            {
+                error = firstError;
+            }
+            return null;
         }
 
         private static string Hex(byte[] buffer, int length)

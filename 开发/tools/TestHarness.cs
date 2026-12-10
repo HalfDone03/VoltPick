@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Globalization;
 using System.IO;
 using System.Reflection;
 using System.Runtime.InteropServices;
@@ -13,8 +14,9 @@ internal static class TestHarness
     // AGENTS.md 要求自测零失败。只判 _failed 的话，删掉一条测试也会"通过"，
     // 所以把期望条数也钉死：新增/删除断言后必须同步改这里。
     // 305（基线）+ 23（键盘）+ 38（耳机）+ 23（鼠标）+ 10（手柄）+ 7（AirPods）
-    //   + 19（历史统计）+ 5（新增设置项）+ 31（任务栏显示含托盘色）+ 8（托盘类别图标）= 470。
-    private const int ExpectedChecks = 476;
+    //   + 19（历史统计）+ 5（新增设置项）+ 31（任务栏显示含托盘色）+ 8（托盘类别图标）
+    //   + 35（v1.1：档位/CSV/卡片动作/命中/增量发现/渲染指纹/报告路径/顺序）= 511。
+    private const int ExpectedChecks = 511;
 
     private static int _passed;
     private static int _failed;
@@ -1302,6 +1304,7 @@ internal static class TestHarness
         CheckBatteryStats();
         CheckNewSettingsRoundTrip();
         CheckTaskbarDisplay();
+        CheckV11Features();
 
         Console.WriteLine();
         Console.WriteLine(string.Format("结果：{0} 通过，{1} 失败（期望 {2} 条）", _passed, _failed, ExpectedChecks));
@@ -2051,6 +2054,249 @@ internal static class TestHarness
             AppSettings.Current = new SettingsData();
             try { System.IO.Directory.Delete(dir, true); } catch (Exception) { }
         }
+    }
+
+    /// <summary>v1.1 新增：档位/CSV/右键菜单/命中/增量发现/渲染指纹/报告路径/顺序保留。</summary>
+    private static void CheckV11Features()
+    {
+        Console.WriteLine();
+        Console.WriteLine("=== v1.1 版本与低电档位 ===");
+        Check("版本升级到 v1.1", AppInfo.Version == "1.1" && AppInfo.DisplayName == "VoltPick v1.1",
+            AppInfo.DisplayName);
+
+        List<int> levels = AppSettings.NormalizeWarnLevels(null);
+        Check("档位 null 回退默认", SameInts(levels, new int[] { 20, 15, 10, 5 }), JoinInts(levels));
+        levels = AppSettings.NormalizeWarnLevels(new List<int>());
+        Check("档位空集合回退默认", SameInts(levels, new int[] { 20, 15, 10, 5 }), JoinInts(levels));
+        levels = AppSettings.NormalizeWarnLevels(new List<int> { 10, 20, 10, 0, 101 });
+        Check("档位去重/越界/降序", SameInts(levels, new int[] { 20, 10 }), JoinInts(levels));
+
+        IList<int> subset = new List<int> { 20, 10 };
+        List<int> warnedLevels = new List<int>();
+        Check("子集 9% 命中 10%", LowBatteryPolicy.ChooseLevel(9, 0, subset, warnedLevels) == 10,
+            "9%");
+        Check("高于全部档位不提醒", LowBatteryPolicy.ChooseLevel(25, 0, subset, warnedLevels) == -1,
+            "25%");
+        Check("自定义阈值优先于全局", LowBatteryPolicy.ChooseLevel(8, 15, subset, warnedLevels) == 15,
+            "8%/15%");
+
+        string settingsDir = Path.Combine(Path.GetTempPath(),
+            "VoltPick.V11Settings." + Guid.NewGuid().ToString("N"));
+        string savedOverride = AppSettings.ConfigDirectoryOverride;
+        try
+        {
+            Directory.CreateDirectory(settingsDir);
+            AppSettings.ConfigDirectoryOverride = settingsDir;
+            AppSettings.Current = new SettingsData();
+            AppSettings.Current.WarnLevels = new List<int> { 20, 10 };
+            AppSettings.Current.DeviceOrder["dev:order"] = 7;
+            AppSettings.SetDeviceName("dev:order", "Renamed");
+            Check("重命名保留设备顺序", AppSettings.GetDeviceOrder("dev:order", -1) == 7,
+                AppSettings.GetDeviceOrder("dev:order", -1).ToString());
+            AppSettings.Save();
+            AppSettings.Current = new SettingsData();
+            AppSettings.Load();
+            Check("档位设置往返", SameInts(AppSettings.Current.WarnLevels, new int[] { 20, 10 }),
+                JoinInts(AppSettings.Current.WarnLevels));
+            Check("重命名与顺序往返", AppSettings.GetDeviceName("dev:order") == "Renamed" &&
+                AppSettings.GetDeviceOrder("dev:order", -1) == 7, "name/order");
+        }
+        finally
+        {
+            AppSettings.ConfigDirectoryOverride = savedOverride;
+            AppSettings.Current = new SettingsData();
+            try { Directory.Delete(settingsDir, true); } catch (Exception) { }
+        }
+
+        Console.WriteLine();
+        Console.WriteLine("=== 历史 CSV 导出 ===");
+        BatteryHistorySeries series = new BatteryHistorySeries();
+        series.Id = "csv:test";
+        series.Name = "CSV Test Mouse";
+        DateTime now = new DateTime(2026, 12, 10, 12, 0, 0);
+        series.Samples.Add(CsvSample(now.AddHours(-3), 85, 0));
+        series.Samples.Add(CsvSample(now.AddHours(-2), 80, 1));
+        series.Samples.Add(CsvSample(now.AddHours(-1), 75, 2));
+        series.Samples.Add(CsvSample(now.AddHours(-30), 60, 0));
+        int csvRows;
+        string csv = BatteryHistoryExport.BuildCsv(series, now.AddHours(-24), now, out csvRows);
+        string[] csvLines = csv.Split(new string[] { Environment.NewLine }, StringSplitOptions.RemoveEmptyEntries);
+        Check("CSV 表头", csvLines.Length > 0 && csvLines[0] == BatteryHistoryExport.Header, csvLines.Length > 0 ? csvLines[0] : "empty");
+        Check("CSV 只导出范围内采样", csvRows == 3, csvRows.ToString());
+        Check("CSV 时间升序且首行正确",
+            csvLines.Length >= 2 && csvLines[1].StartsWith(
+                now.AddHours(-3).ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture) + ",85,",
+                StringComparison.Ordinal), csvLines.Length >= 2 ? csvLines[1] : "short");
+        Check("CSV 时间格式", csv.IndexOf(now.AddHours(-2).ToString("yyyy-MM-dd HH:mm:ss",
+            CultureInfo.InvariantCulture) + ",80,charging", StringComparison.Ordinal) >= 0, "timestamp");
+        Check("CSV 三种充电状态文本", csv.IndexOf(",discharging", StringComparison.Ordinal) >= 0 &&
+            csv.IndexOf(",charging", StringComparison.Ordinal) >= 0 &&
+            csv.IndexOf(",unknown", StringComparison.Ordinal) >= 0, "charging");
+        int emptyRows;
+        string emptyCsv = BatteryHistoryExport.BuildCsv(series, now.AddHours(1), now.AddHours(2), out emptyRows);
+        Check("CSV 空范围只有表头", emptyRows == 0 && emptyCsv.Trim() == BatteryHistoryExport.Header,
+            emptyRows.ToString());
+        string safeName = BatteryHistoryExport.SanitizeFileName("A/B:C*?\"<>|");
+        bool invalidLeft = false;
+        char[] invalidChars = Path.GetInvalidFileNameChars();
+        for (int i = 0; i < invalidChars.Length; i++)
+        {
+            if (safeName.IndexOf(invalidChars[i]) >= 0) { invalidLeft = true; break; }
+        }
+        Check("CSV 文件名清洗", safeName.Length > 0 && !invalidLeft, safeName);
+        string suggested = BatteryHistoryExport.SuggestFileName("CSV Test Mouse", now);
+        Check("CSV 建议文件名", suggested.StartsWith("VoltPick-CSV Test Mouse-", StringComparison.Ordinal) &&
+            suggested.EndsWith(".csv", StringComparison.Ordinal) &&
+            suggested.IndexOf("20261210-1200", StringComparison.Ordinal) >= 0, suggested);
+
+        Console.WriteLine();
+        Console.WriteLine("=== 设备卡片动作 ===");
+        Check("空设备没有动作", DeviceActions.Build(null, false).Count == 0, "null");
+        DeviceState actionDevice = new DeviceState();
+        actionDevice.Id = "menu:mouse";
+        actionDevice.DisplayName = "Menu Mouse";
+        actionDevice.Category = DeviceCategory.Mouse;
+        actionDevice.Connected = true;
+        actionDevice.BatterySupported = true;
+        actionDevice.Status = DeviceStatus.Online;
+        actionDevice.LastReading = new BatteryReading();
+        actionDevice.LastReading.Percent = 55;
+        actionDevice.LastReading.Charging = false;
+        List<DeviceActionItem> actions = DeviceActions.Build(actionDevice, false);
+        DeviceActionItem refreshAction = FindAction(actions, DeviceActionKind.Refresh);
+        DeviceActionItem historyAction = FindAction(actions, DeviceActionKind.History);
+        DeviceActionItem copyAction = FindAction(actions, DeviceActionKind.CopyInfo);
+        Check("正常设备可刷新/看历史/复制",
+            refreshAction != null && refreshAction.Enabled && historyAction != null && copyAction != null,
+            actions.Count.ToString());
+        DeviceState unsupported = new DeviceState();
+        unsupported.Id = "menu:unsupported";
+        unsupported.Connected = true;
+        unsupported.BatterySupported = false;
+        DeviceActionItem unsupportedRefresh = FindAction(DeviceActions.Build(unsupported, false),
+            DeviceActionKind.Refresh);
+        Check("不支持设备刷新禁用", unsupportedRefresh != null && !unsupportedRefresh.Enabled, "disabled");
+        DeviceState forced = new DeviceState();
+        forced.Id = "menu:forced";
+        forced.Connected = true;
+        forced.BatterySupported = true;
+        forced.ForceVisible = true;
+        Check("仅强制显示设备有恢复隐藏",
+            FindAction(DeviceActions.Build(forced, false), DeviceActionKind.Hide) != null &&
+            FindAction(actions, DeviceActionKind.Hide) == null, "hide");
+        DeviceActionItem pinnedAction = FindAction(DeviceActions.Build(actionDevice, true),
+            DeviceActionKind.PinToTray);
+        DeviceActionItem unpinnedAction = FindAction(actions, DeviceActionKind.PinToTray);
+        Check("固定文案切换",
+            pinnedAction != null && pinnedAction.Text.IndexOf("取消固定", StringComparison.Ordinal) >= 0 &&
+            unpinnedAction != null && unpinnedAction.Text.IndexOf("固定到托盘", StringComparison.Ordinal) >= 0,
+            "pin");
+        string copyText = DeviceActions.BuildCopyText(actionDevice);
+        Check("复制文本含名称/电量/ID",
+            copyText.IndexOf("Menu Mouse", StringComparison.Ordinal) >= 0 &&
+            copyText.IndexOf("55%", StringComparison.Ordinal) >= 0 &&
+            copyText.IndexOf("menu:mouse", StringComparison.Ordinal) >= 0, copyText.Length.ToString());
+
+        Console.WriteLine();
+        Console.WriteLine("=== 卡片命中 / HID 增量 / 渲染指纹 / 报告路径 ===");
+        Check("卡片命中第一张", PanelPlacement.CardIndexAt(110, 60, 0, 112, 10, 4) == 0, "110");
+        Check("卡片间隙不命中", PanelPlacement.CardIndexAt(177, 60, 0, 112, 10, 4) == -1, "177");
+        Check("滚动后命中第二张", PanelPlacement.CardIndexAt(65, 60, 122, 112, 10, 4) == 1, "scroll");
+
+        List<string> addedPaths;
+        List<string> removedPaths;
+        HidEnumerator.DiffPaths(new List<string> { "p:a", "p:b" },
+            new List<string> { "p:b", "p:c", "p:d" }, out addedPaths, out removedPaths);
+        Check("HID 路径差 added/removed",
+            addedPaths.Count == 2 && addedPaths[0] == "p:c" && addedPaths[1] == "p:d" &&
+            removedPaths.Count == 1 && removedPaths[0] == "p:a", "diff");
+        HidEnumerator.DiffPaths(new List<string> { "p:a" }, new List<string> { "p:a" },
+            out addedPaths, out removedPaths);
+        Check("HID 相同集合无变化", addedPaths.Count == 0 && removedPaths.Count == 0, "same");
+        HidEnumerator.DiffPaths(null, new List<string> { "p:b", "p:a" },
+            out addedPaths, out removedPaths);
+        Check("HID 旧集合 null 全部新增",
+            addedPaths.Count == 2 && addedPaths[0] == "p:a" && addedPaths[1] == "p:b", "null-old");
+
+        BatterySnapshot taskbarSnapshot = new BatterySnapshot();
+        DeviceState taskbarDevice = new DeviceState();
+        taskbarDevice.Id = "taskbar:v11";
+        taskbarDevice.DisplayName = "Taskbar Mouse";
+        taskbarDevice.Category = DeviceCategory.Mouse;
+        taskbarDevice.Connected = true;
+        taskbarDevice.BatterySupported = true;
+        taskbarDevice.Status = DeviceStatus.Online;
+        taskbarDevice.LastReading = new BatteryReading();
+        taskbarDevice.LastReading.Percent = 50;
+        taskbarDevice.LastReading.Charging = false;
+        taskbarSnapshot.Devices.Add(taskbarDevice);
+        string key1 = TaskbarWidget.BuildRenderKey(taskbarSnapshot, false, 1f, 40);
+        string key2 = TaskbarWidget.BuildRenderKey(taskbarSnapshot, false, 1f, 40);
+        Check("任务栏指纹稳定", key1 == key2, key1);
+        taskbarDevice.LastReading.Percent = 49;
+        Check("电量变化指纹变化",
+            TaskbarWidget.BuildRenderKey(taskbarSnapshot, false, 1f, 40) != key1, "percent");
+        Check("明暗变化指纹变化",
+            TaskbarWidget.BuildRenderKey(taskbarSnapshot, true, 1f, 40) != key1, "light");
+
+        string reportDir = Path.Combine(Path.GetTempPath(),
+            "VoltPick.Reports." + Guid.NewGuid().ToString("N"));
+        string reportPath = ListenTool.BuildReportPath(0x1D57, 0xFA60, Path.Combine(reportDir, "reports"));
+        Check("报告路径在 reports 目录",
+            reportPath.EndsWith(Path.Combine("reports", "listen-1D57-FA60.txt"), StringComparison.Ordinal),
+            reportPath);
+        string writeError;
+        string writtenPath;
+        bool written = ListenTool.TryWriteReport(0x1D57, 0xFA60, "report-body", reportDir,
+            out writtenPath, out writeError);
+        bool bodyOk = written && File.Exists(writtenPath) &&
+            File.ReadAllText(writtenPath, Encoding.UTF8) == "report-body";
+        Check("报告写读往返", bodyOk, writtenPath ?? writeError);
+        try { Directory.Delete(reportDir, true); } catch (Exception) { }
+    }
+
+    private static BatteryHistorySample CsvSample(DateTime time, int percent, int charging)
+    {
+        BatteryHistorySample sample = new BatteryHistorySample();
+        sample.Time = BatteryHistory.ToUnixSeconds(time);
+        sample.Percent = percent;
+        sample.Charging = charging;
+        return sample;
+    }
+
+    private static bool SameInts(IList<int> actual, int[] expected)
+    {
+        if (actual == null || expected == null || actual.Count != expected.Length)
+        {
+            return false;
+        }
+        for (int i = 0; i < expected.Length; i++)
+        {
+            if (actual[i] != expected[i]) return false;
+        }
+        return true;
+    }
+
+    private static string JoinInts(IList<int> values)
+    {
+        if (values == null) return "null";
+        StringBuilder text = new StringBuilder();
+        for (int i = 0; i < values.Count; i++)
+        {
+            if (i > 0) text.Append(',');
+            text.Append(values[i]);
+        }
+        return text.ToString();
+    }
+
+    private static DeviceActionItem FindAction(List<DeviceActionItem> items, DeviceActionKind kind)
+    {
+        if (items == null) return null;
+        for (int i = 0; i < items.Count; i++)
+        {
+            if (items[i] != null && items[i].Kind == kind) return items[i];
+        }
+        return null;
     }
 
     private static BatteryHistorySample Sample(long minutes, int percent, int charging)

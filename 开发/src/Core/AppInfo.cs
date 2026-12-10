@@ -6,8 +6,8 @@ namespace DeviceBattery
     /// </summary>
     internal static class AppInfo
     {
-        /// <summary>完整版本号，例如 "1.0"。</summary>
-        public const string Version = "1.0";
+        /// <summary>完整版本号，例如 "1.1"。</summary>
+        public const string Version = "1.1";
 
         /// <summary>界面里统一显示的版本文本，例如 "VoltPick v1.0"。</summary>
         public const string DisplayName = "VoltPick v" + Version;

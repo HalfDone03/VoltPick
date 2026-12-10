@@ -44,6 +44,7 @@ namespace DeviceBattery
                 UpdateNextRead();
 
                 _lowWarn.Checked = current.LowBatteryWarning;
+                LoadWarnLevels(current.WarnLevels);
                 _dnd.Checked = current.DndEnabled;
                 _dndStart.Text = current.DndStart;
                 _dndEnd.Text = current.DndEnd;
@@ -79,6 +80,7 @@ namespace DeviceBattery
             current.RefreshMinutes = IntervalValue();
             current.PauseWhenIdle = _pauseIdle.Checked;
             current.LowBatteryWarning = _lowWarn.Checked;
+            current.WarnLevels = AppSettings.NormalizeWarnLevels(GetWarnLevels());
             current.DndEnabled = _dnd.Checked;
             current.SuppressFullscreen = _fullscreen.Checked;
 
@@ -157,6 +159,29 @@ namespace DeviceBattery
                 ? (minutes / 60) + " 小时"
                 : minutes + " 分钟";
             _nextRead.Text = "每 " + span + "读一次；点托盘图标里的「立即刷新」可以马上读。";
+        }
+
+        private void LoadWarnLevels(List<int> levels)
+        {
+            _warn20.Checked = HasWarnLevel(levels, 20);
+            _warn15.Checked = HasWarnLevel(levels, 15);
+            _warn10.Checked = HasWarnLevel(levels, 10);
+            _warn5.Checked = HasWarnLevel(levels, 5);
+        }
+
+        private List<int> GetWarnLevels()
+        {
+            List<int> levels = new List<int>();
+            if (_warn20.Checked) levels.Add(20);
+            if (_warn15.Checked) levels.Add(15);
+            if (_warn10.Checked) levels.Add(10);
+            if (_warn5.Checked) levels.Add(5);
+            return levels;
+        }
+
+        private static bool HasWarnLevel(List<int> levels, int level)
+        {
+            return levels != null && levels.Contains(level);
         }
     }
 }

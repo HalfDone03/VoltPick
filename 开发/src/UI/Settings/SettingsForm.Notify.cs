@@ -17,7 +17,18 @@ namespace DeviceBattery
             SettingsSection low = new SettingsSection("低电量提醒");
             _lowWarn = NewCheck("低于阈值时弹通知");
             low.AddRow(_lowWarn);
-            low.AddRow(NewNote("默认在 20%、15%、10%、5% 各提醒一次，同一档位不会重复打扰。"));
+            _warn20 = NewCheck("20%");
+            _warn15 = NewCheck("15%");
+            _warn10 = NewCheck("10%");
+            _warn5 = NewCheck("5%");
+            _warnBoxes = new CheckBox[] { _warn20, _warn15, _warn10, _warn5 };
+            for (int i = 0; i < _warnBoxes.Length; i++)
+            {
+                _warnBoxes[i].CheckedChanged += OnWarnLevelChanged;
+            }
+            low.AddRow(_warn20, _warn15, _warn10, _warn5);
+            low.AddRow(NewNote("勾选需要提醒的档位（至少一个）。同一档位只提醒一次；" +
+                "电量回升 5% 或开始充电后重置；单台设备在「设备」页设置的自定义阈值优先。"));
             _notify.Add(low);
 
             SettingsSection dnd = new SettingsSection("免打扰时段");
@@ -46,6 +57,33 @@ namespace DeviceBattery
             _notify.Add(dnd);
 
             AddSections(_pageContent[2], _notify);
+        }
+
+        /// <summary>四个档位不许全部取消；取消最后一个时把它勾回去，避免落盘成空数组。</summary>
+        private void OnWarnLevelChanged(object sender, EventArgs e)
+        {
+            if (_loading || _warnBoxes == null)
+            {
+                return;
+            }
+            bool any = false;
+            for (int i = 0; i < _warnBoxes.Length; i++)
+            {
+                if (_warnBoxes[i].Checked)
+                {
+                    any = true;
+                    break;
+                }
+            }
+            if (any)
+            {
+                return;
+            }
+            CheckBox box = sender as CheckBox;
+            if (box != null)
+            {
+                box.Checked = true;
+            }
         }
     }
 }

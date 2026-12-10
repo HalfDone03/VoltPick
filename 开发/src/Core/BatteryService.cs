@@ -29,6 +29,7 @@ namespace DeviceBattery
         private volatile bool _stopping;
         private readonly ManualResetEvent _workerExited = new ManualResetEvent(false);
         private volatile bool _manualRefresh;
+        private volatile string _manualDeviceRefreshId;
         private volatile bool _discoveryRequested;
         private volatile bool _panelOpen;
         private volatile bool _queryConnectedNow;
@@ -44,6 +45,8 @@ namespace DeviceBattery
         private List<HidppDevice> _hidppInfos = new List<HidppDevice>();
         private List<VendorDevice> _vendorDevices = new List<VendorDevice>();
         private List<string> _lastHidPaths = new List<string>();
+        private readonly Dictionary<string, HidDeviceInfo> _hidPathCache =
+            new Dictionary<string, HidDeviceInfo>(StringComparer.OrdinalIgnoreCase);
         private List<HidDeviceInfo> _cachedKeyboards = new List<HidDeviceInfo>();
         private bool _hidCacheValid;
         private bool _disposed;
@@ -134,6 +137,21 @@ namespace DeviceBattery
         public void RequestRefreshAll()
         {
             _manualRefresh = true;
+            _wake.Set();
+        }
+
+        /// <summary>
+        /// 只刷新指定设备（卡片右键“刷新这台设备”）。设置 id 后由工作线程
+        /// 在锁外执行 QueryOne，不把同一批里的其它设备也提前查询。
+        /// </summary>
+        public void RequestRefreshDevice(string id)
+        {
+            if (string.IsNullOrEmpty(id))
+            {
+                RequestRefreshAll();
+                return;
+            }
+            _manualDeviceRefreshId = id;
             _wake.Set();
         }
 
@@ -290,7 +308,15 @@ namespace DeviceBattery
                             _manualRefresh = false;
                             _queryConnectedNow = false;
                             _queryPanelNow = false;
+                            _manualDeviceRefreshId = null;
                             QueryDue(true);
+                        }
+                        else if (_manualDeviceRefreshId != null)
+                        {
+                            // 卡片右键的单台刷新：只查这一台，不把其它到期的设备一起拖进来。
+                            string refreshId = _manualDeviceRefreshId;
+                            _manualDeviceRefreshId = null;
+                            QueryDeviceNow(refreshId);
                         }
                         else if (_queryConnectedNow)
                         {
@@ -391,9 +417,26 @@ namespace DeviceBattery
                 else
                 {
                     // 一轮发现只枚举一次 HID 接口：ATK 接收器、通用 HID、键盘三处共用。
-                    List<HidDeviceInfo> hidScan = HidEnumerator.FindAll();
+                    // 热插拔时只探测新增路径，已有接口复用上一轮的 HidDeviceInfo；
+                    // 任一步对不上就回退完整 FindAll，宁可慢一次也不能漏设备。
+                    List<string> addedPaths;
+                    List<string> removedPaths;
+                    HidEnumerator.DiffPaths(_lastHidPaths, paths, out addedPaths, out removedPaths);
+                    for (int i = 0; i < removedPaths.Count; i++)
+                    {
+                        _hidPathCache.Remove(removedPaths[i]);
+                    }
+                    List<HidDeviceInfo> hidScan = BuildHidScan(paths, addedPaths);
                     _lastHidPaths = paths;
+                    // 即使个别接口探测失败也把本轮视为“已探测”：否则未变化的设备集合会
+                    // 在每次发现时都重跑完整 FindAll（实测 430 ms），直到下次热插拔。
+                    // 失败的接口和旧逻辑一样，等路径集合变化时再重试。
                     _hidCacheValid = true;
+                    if (hidScan.Count != paths.Count)
+                    {
+                        Log.Warn("HID 增量发现结果不完整（" + hidScan.Count + "/" + paths.Count +
+                            "），保留已探测结果，路径变化时再重试");
+                    }
                     try
                     {
                         atk = _atk.Find(hidScan);
@@ -902,6 +945,67 @@ namespace DeviceBattery
             RaiseChanged();
         }
 
+        /// <summary>
+        /// 用路径缓存 + 仅探测新增路径拼出本轮 hidScan。任何缺失都回退完整扫描，
+        /// 保证“宁可慢一次，也不把设备永久漏掉”。
+        /// </summary>
+        private List<HidDeviceInfo> BuildHidScan(List<string> paths, List<string> addedPaths)
+        {
+            if (addedPaths != null && addedPaths.Count > 0)
+            {
+                List<HidDeviceInfo> fresh = null;
+                try
+                {
+                    HashSet<string> wanted = new HashSet<string>(addedPaths, StringComparer.OrdinalIgnoreCase);
+                    fresh = HidEnumerator.FindAll(wanted);
+                }
+                catch (Exception ex)
+                {
+                    Log.Warn("新增 HID 接口探测失败，回退完整扫描：" + ex.Message);
+                }
+                if (fresh == null || fresh.Count != addedPaths.Count)
+                {
+                    return RebuildHidCache();
+                }
+                for (int i = 0; i < fresh.Count; i++)
+                {
+                    HidDeviceInfo info = fresh[i];
+                    if (info != null && !string.IsNullOrEmpty(info.Path))
+                    {
+                        _hidPathCache[info.Path] = info;
+                    }
+                }
+            }
+
+            List<HidDeviceInfo> result = new List<HidDeviceInfo>(paths.Count);
+            for (int i = 0; i < paths.Count; i++)
+            {
+                HidDeviceInfo cached;
+                if (!_hidPathCache.TryGetValue(paths[i], out cached) || cached == null)
+                {
+                    Log.Warn("HID 路径缓存缺失，回退完整扫描：" + paths[i]);
+                    return RebuildHidCache();
+                }
+                result.Add(cached);
+            }
+            return result;
+        }
+
+        private List<HidDeviceInfo> RebuildHidCache()
+        {
+            List<HidDeviceInfo> all = HidEnumerator.FindAll();
+            _hidPathCache.Clear();
+            for (int i = 0; i < all.Count; i++)
+            {
+                HidDeviceInfo info = all[i];
+                if (info != null && !string.IsNullOrEmpty(info.Path))
+                {
+                    _hidPathCache[info.Path] = info;
+                }
+            }
+            return all;
+        }
+
         /// <summary>通用 HID 命中厂商协议已认领的接口时，只保留厂商那张卡片。</summary>
         private static bool MatchesVendorDevice(List<VendorDevice> vendors, HidDeviceInfo info)
         {
@@ -1171,6 +1275,32 @@ namespace DeviceBattery
                     Monitor.Wait(finished, 20000);
                 }
             }
+        }
+
+        /// <summary>
+        /// 手动刷新一台设备：锁内只找引用，真正的设备 IO 在锁外做，
+        /// 这样长时间的蓝牙/HID 读取不会阻塞 UI 的 GetSnapshot。
+        /// </summary>
+        private void QueryDeviceNow(string id)
+        {
+            DeviceState device = null;
+            lock (_gate)
+            {
+                for (int i = 0; i < _devices.Count; i++)
+                {
+                    if (string.Equals(_devices[i].Id, id, StringComparison.Ordinal))
+                    {
+                        device = _devices[i];
+                        break;
+                    }
+                }
+            }
+            if (device == null)
+            {
+                Log.Debug("手动刷新：设备已不在列表 " + id);
+                return;
+            }
+            QueryOne(device);
         }
 
         /// <summary>

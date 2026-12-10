@@ -155,7 +155,7 @@ namespace DeviceBattery
                 return;
             }
             string name = _deviceName.Text == null ? "" : _deviceName.Text.Trim();
-            AppSettings.SetDeviceName(_selectedDeviceId, name, 0);
+            AppSettings.SetDeviceName(_selectedDeviceId, name);
             int threshold = _deviceThreshold.SelectedIndex <= 0
                 ? 0
                 : ThresholdValue(_deviceThreshold.SelectedIndex);

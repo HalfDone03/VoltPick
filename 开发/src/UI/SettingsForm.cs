@@ -80,6 +80,11 @@ namespace DeviceBattery
         private Label _readRule;
 
         private CheckBox _lowWarn;
+        private CheckBox _warn20;
+        private CheckBox _warn15;
+        private CheckBox _warn10;
+        private CheckBox _warn5;
+        private CheckBox[] _warnBoxes;
         private CheckBox _dnd;
         private TextBox _dndStart;
         private TextBox _dndEnd;

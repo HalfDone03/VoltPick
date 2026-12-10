@@ -119,7 +119,9 @@ namespace DeviceBattery
             _panel.OpenBluetoothRequested += delegate { OpenBluetoothSettings(); };
             _panel.UnhideRequested += delegate { ShowUnhideMenu(); };
             _panel.HideDeviceRequested += delegate(string id) { HideDevice(id); };
-            _panel.DeviceRefreshRequested += delegate { RequestRefresh(); };
+            _panel.DeviceRefreshRequested += delegate(string id) { RefreshDevice(id); };
+            _panel.HistoryForDeviceRequested += delegate(string id) { HidePanel(); ShowHistory(id); };
+            _panel.PinToTrayRequested += delegate(string id) { TogglePinToTray(id); };
             _panel.VisibleChanged += delegate
             {
                 if (!_panel.Visible)
@@ -285,7 +287,10 @@ namespace DeviceBattery
             else
             {
                 DisposeSeparateIcons();
-                _tray.Visible = true;
+                if (!_tray.Visible)
+                {
+                    _tray.Visible = true;
+                }
                 RenderAggregate();
             }
             EnsureTrayIconVisible();
@@ -387,7 +392,7 @@ namespace DeviceBattery
                 ? primary.Category
                 : FallbackCategory();
             SetIconFor(_tray, text, color, dim, charging, trayCategory);
-            _tray.Text = Clip(tooltip, 63);
+            SetTrayText(_tray, tooltip);
         }
 
         private void RenderSeparate()
@@ -396,7 +401,10 @@ namespace DeviceBattery
             if (enabled.Count == 0)
             {
                 DisposeSeparateIcons();
-                _tray.Visible = true;
+                if (!_tray.Visible)
+                {
+                    _tray.Visible = true;
+                }
                 RenderAggregate();
                 return;
             }
@@ -408,7 +416,10 @@ namespace DeviceBattery
             {
                 NotifyIcon icon = _separate[i];
                 DeviceState device = enabled[i];
-                icon.Visible = true;
+                if (!icon.Visible)
+                {
+                    icon.Visible = true;
+                }
                 string text = device.HasValue ? device.PercentOrZero.ToString() : "—";
                 Color color = TaskbarStripStyle.TrayIconColor(device);
                 bool dim = !device.HasValue ||
@@ -418,7 +429,8 @@ namespace DeviceBattery
                            device.Status == DeviceStatus.Unsupported;
                 bool charging = device.Status == DeviceStatus.Charging;
                 SetIconFor(icon, text, color, dim, charging, device.Category);
-                icon.Text = Clip(device.DisplayName + " " + (device.HasValue ? device.PercentOrZero + "%" : device.StatusText), 63);
+                SetTrayText(icon, device.DisplayName + " " +
+                    (device.HasValue ? device.PercentOrZero + "%" : device.StatusText));
             }
         }
 
@@ -1126,9 +1138,43 @@ namespace DeviceBattery
         private void RequestRefresh()
         {
             _service.RequestRefreshAll();
+            BeginRefreshIndicator();
+        }
+
+        /// <summary>卡片右键“刷新这台设备”：只把目标设备的 NextDue 提前，不连累其它设备。</summary>
+        private void RefreshDevice(string id)
+        {
+            if (string.IsNullOrEmpty(id))
+            {
+                RequestRefresh();
+                return;
+            }
+            _service.RequestRefreshDevice(id);
+            BeginRefreshIndicator();
+        }
+
+        private void BeginRefreshIndicator()
+        {
             _panel.SetRefreshing(true);
             _refreshUntil = DateTime.Now.AddSeconds(3);
             SetUiInterval(1000);
+        }
+
+        /// <summary>卡片右键“固定到托盘 / 取消固定”：复用现有显示源菜单的保存与刷新。</summary>
+        private void TogglePinToTray(string id)
+        {
+            if (string.IsNullOrEmpty(id))
+            {
+                return;
+            }
+            if (string.Equals(AppSettings.Current.TrayDeviceId, id, StringComparison.Ordinal))
+            {
+                SetTraySource("", "auto");
+            }
+            else
+            {
+                SetTraySource(id, "auto");
+            }
         }
 
         private void ShowLowBattery(LowBatteryEventArgs e)
@@ -1262,8 +1308,31 @@ namespace DeviceBattery
 
         private void ShowHistory()
         {
+            DeviceState selected = ChooseAggregateDevice();
+            ShowHistory(selected == null ? null : selected.Id, false);
+        }
+
+        /// <summary>卡片右键“查看电量历史”：要求确实有采样，否则直接说明，别打开成别的设备。</summary>
+        private void ShowHistory(string deviceId)
+        {
+            ShowHistory(deviceId, true);
+        }
+
+        private void ShowHistory(string deviceId, bool requireHistory)
+        {
+            if (requireHistory && !string.IsNullOrEmpty(deviceId) && !HasHistory(deviceId))
+            {
+                ShowBalloon("没有历史采样",
+                    "这台设备还没有成功读取记录，读到一次电量后会自动开始记录。",
+                    ToolTipIcon.Info);
+                return;
+            }
             if (_historyForm != null && !_historyForm.IsDisposed)
             {
+                if (!string.IsNullOrEmpty(deviceId))
+                {
+                    _historyForm.SelectDevice(deviceId);
+                }
                 if (_historyForm.WindowState == FormWindowState.Minimized)
                 {
                     _historyForm.WindowState = FormWindowState.Normal;
@@ -1279,8 +1348,8 @@ namespace DeviceBattery
             {
                 _panel.CloseEmbeddedView();
             }
-            DeviceState selected = ChooseAggregateDevice();
-            HistoryForm form = new HistoryForm(selected == null ? null : selected.Id, _service.GetSnapshot());
+            HistoryForm form = new HistoryForm(deviceId, _service.GetSnapshot(),
+                delegate { return _service.GetSnapshot(); });
             form.FormClosed += delegate
             {
                 _historyForm = null;
@@ -1288,6 +1357,12 @@ namespace DeviceBattery
             };
             _historyForm = form;
             _panel.ShowEmbeddedView("历史", form);
+        }
+
+        private static bool HasHistory(string id)
+        {
+            BatteryHistorySeries series = BatteryHistory.GetSeries(id);
+            return series != null && series.Samples != null && series.Samples.Count > 0;
         }
 
         private void ShowHelp()
@@ -1377,10 +1452,7 @@ namespace DeviceBattery
 
         }
 
-        /// <summary>
-        /// 按当前设置重新注册热键。silent 为 true 时不弹提示（启动阶段使用）。
-        /// 返回是否注册成功，供设置页判断组合键是否被占用。
-        /// </summary>
+        /// <summary>通过当前可见的托盘图标弹气泡；没有可见图标时静默忽略。</summary>
         private void ShowBalloon(string title, string text, ToolTipIcon icon)
         {
             try
@@ -1479,6 +1551,10 @@ namespace DeviceBattery
                     // 换屏/改缩放后，面板的绝对坐标要按新 DPI 重算，否则会停在旧尺寸上被裁切。
                     _panel.RefreshDpiLayout();
                     RefreshUi();
+                    if (_taskbarWidget != null && !_taskbarWidget.IsDisposed)
+                    {
+                        _taskbarWidget.RefreshTheme();
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -1510,6 +1586,10 @@ namespace DeviceBattery
                     _separate[i].Tag = null;
                 }
                 RefreshUi();
+                if (_taskbarWidget != null && !_taskbarWidget.IsDisposed)
+                {
+                    _taskbarWidget.RefreshTheme();
+                }
             }
             catch (Exception)
             {
@@ -1548,6 +1628,23 @@ namespace DeviceBattery
             if (string.IsNullOrEmpty(value)) return string.Empty;
             if (value.Length <= max) return value;
             return value.Substring(0, max);
+        }
+
+        /// <summary>
+        /// NotifyIcon.Text 的 setter 会通知 shell 更新提示；面板打开时每秒都算一遍同样的
+        /// 文本，没必要反复写。只在内容真的变化时赋值。
+        /// </summary>
+        private static void SetTrayText(NotifyIcon target, string text)
+        {
+            if (target == null)
+            {
+                return;
+            }
+            string clipped = Clip(text, 63);
+            if (!string.Equals(target.Text, clipped, StringComparison.Ordinal))
+            {
+                target.Text = clipped;
+            }
         }
 
         private void ExitApp()

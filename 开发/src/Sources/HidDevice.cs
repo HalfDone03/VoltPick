@@ -171,9 +171,64 @@ namespace DeviceBattery
             return true;
         }
 
+        /// <summary>
+        /// 比较两次 HID 接口路径快照，算出新增/移除的路径（已排序）。
+        /// 热插拔后只需要探测新增路径，不用把整机每个接口重新 CreateFile + 取属性。
+        /// </summary>
+        internal static void DiffPaths(IList<string> oldPaths, IList<string> newPaths,
+            out List<string> added, out List<string> removed)
+        {
+            added = new List<string>();
+            removed = new List<string>();
+            HashSet<string> oldSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            HashSet<string> newSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (oldPaths != null)
+            {
+                for (int i = 0; i < oldPaths.Count; i++)
+                {
+                    if (!string.IsNullOrEmpty(oldPaths[i])) oldSet.Add(oldPaths[i]);
+                }
+            }
+            if (newPaths != null)
+            {
+                for (int i = 0; i < newPaths.Count; i++)
+                {
+                    string path = newPaths[i];
+                    if (string.IsNullOrEmpty(path)) continue;
+                    newSet.Add(path);
+                    if (!oldSet.Contains(path)) added.Add(path);
+                }
+            }
+            if (oldPaths != null)
+            {
+                for (int i = 0; i < oldPaths.Count; i++)
+                {
+                    string path = oldPaths[i];
+                    if (!string.IsNullOrEmpty(path) && !newSet.Contains(path)) removed.Add(path);
+                }
+            }
+            added.Sort(StringComparer.Ordinal);
+            removed.Sort(StringComparer.Ordinal);
+        }
+
         public static List<HidDeviceInfo> FindAll()
         {
+            return FindAll(null);
+        }
+
+        /// <summary>
+        /// 枚举 HID 接口；onlyPaths 非 null 时只对其中列出的路径做完整探测，
+        /// 其余路径直接跳过（SetupAPI 仍要枚举一遍，但省掉最贵的 CreateFile/属性读取）。
+        /// 增量发现用它只探测刚插入的设备，已有设备复用上一次的 HidDeviceInfo。
+        /// </summary>
+        public static List<HidDeviceInfo> FindAll(ICollection<string> onlyPaths)
+        {
             List<HidDeviceInfo> result = new List<HidDeviceInfo>();
+            HashSet<string> filter = null;
+            if (onlyPaths != null)
+            {
+                filter = new HashSet<string>(onlyPaths, StringComparer.OrdinalIgnoreCase);
+            }
             Guid interfaceGuid = HidInterfaceGuid;
             IntPtr deviceInfoSet = Native.SetupDiGetClassDevs(
                 ref interfaceGuid,
@@ -213,6 +268,10 @@ namespace DeviceBattery
 
                         string path = Marshal.PtrToStringUni(new IntPtr(detail.ToInt64() + 4));
                         if (string.IsNullOrEmpty(path))
+                        {
+                            continue;
+                        }
+                        if (filter != null && !filter.Contains(path))
                         {
                             continue;
                         }

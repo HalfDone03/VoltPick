@@ -66,7 +66,7 @@ namespace DeviceBattery
             ShowSettingsOnStart = HasArgument(arguments, "--settings");
 
             bool createdNew;
-            using (Mutex mutex = new Mutex(true, "VoltPick.SingleInstance", out createdNew))
+            using (Mutex mutex = new Mutex(true, SingleInstance.MutexName, out createdNew))
             {
                 if (!createdNew)
                 {
@@ -139,6 +139,29 @@ namespace DeviceBattery
 
         private static int RunOnce()
         {
+            // 控制台默认按系统代码页编码；这里尝试切到 UTF-8，失败时保持系统代码页。
+            // 文件本身一直是 UTF-8，不受这里影响。
+            try { Console.OutputEncoding = new UTF8Encoding(false); } catch (Exception) { }
+
+            // 主实例在跑时，--once 会和它抢同一批 HID 设备：打不开或超时会被误报成
+            // “设备没响应”，还会把调试日志写进用户的主日志。这里直接说清楚，不启动服务。
+            if (SingleInstance.IsRunning())
+            {
+                string message = "已有 VoltPick 实例在运行，请先退出托盘程序再执行 --once。";
+                try
+                {
+                    Dictionary<string, object> error = new Dictionary<string, object>();
+                    error["error"] = message;
+                    string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "device-battery-once.json");
+                    File.WriteAllText(path, new JavaScriptSerializer().Serialize(error), new UTF8Encoding(false));
+                }
+                catch (Exception)
+                {
+                }
+                Console.Error.WriteLine(message);
+                return 4;
+            }
+
             BatteryService service = null;
             try
             {
@@ -354,9 +377,14 @@ namespace DeviceBattery
             try
             {
                 string text = ListenTool.Run(vid, pid, listenMs);
-                string path = Path.Combine(AppDomain.CurrentDomain.BaseDirectory,
-                    "listen-" + ListenTool.Hex4(vid) + "-" + ListenTool.Hex4(pid) + ".txt");
-                File.WriteAllText(path, text, new UTF8Encoding(false));
+                string writeError;
+                string path = ListenTool.SaveReport(vid, pid, text, out writeError);
+                if (string.IsNullOrEmpty(path))
+                {
+                    MessageBox.Show("探测结果写盘失败：" + (writeError ?? "未知错误"),
+                        "VoltPick", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    return 3;
+                }
                 try
                 {
                     Process.Start(new ProcessStartInfo("notepad.exe", "\"" + path + "\"")
@@ -388,7 +416,7 @@ namespace DeviceBattery
                 "  VoltPick.exe                 启动托盘程序\n" +
                 "  VoltPick.exe --panel         启动并显示面板\n" +
                 "  VoltPick.exe --settings      启动并打开设置\n" +
-                    "  VoltPick.exe --once          读取一次，写出 device-battery-once.json\n" +
+                    "  VoltPick.exe --once          读取一次，写出 device-battery-once.json（需先退出托盘实例）\n" +
                 "  VoltPick.exe --snapshot      同 --once\n" +
                 "  VoltPick.exe --autostart on|off\n" +
                 "  VoltPick.exe --listen VID:PID 只读探测设备报文（如 --listen 1D57:FA60）\n" +

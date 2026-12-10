@@ -78,6 +78,7 @@ namespace DeviceBattery
         private Rectangle _scrollTrackRect;
         private Rectangle _scrollThumbRect;
         private Rectangle _settingsRect;
+        private ContextMenuStrip _cardMenu;
 
         public event EventHandler RefreshRequested;
         public event EventHandler SettingsRequested;
@@ -89,6 +90,10 @@ namespace DeviceBattery
         /// <summary>用户点了强制显示卡片上的「隐藏」：把这台设备恢复成自动隐藏。</summary>
         public event Action<string> HideDeviceRequested;
         public event Action<string> DeviceRefreshRequested;
+        /// <summary>卡片右键「查看电量历史」：带上设备 id，历史页直接定位到它。</summary>
+        public event Action<string> HistoryForDeviceRequested;
+        /// <summary>卡片右键「固定到托盘 / 取消固定」：把设备 id 交给托盘切换显示源。</summary>
+        public event Action<string> PinToTrayRequested;
 
         /// <summary>
         /// 标记面板外面弹出了菜单/对话框：期间不因失焦或外部点击而收起。
@@ -296,12 +301,22 @@ namespace DeviceBattery
 
         public void SetFooterStatus(string text)
         {
-            _footerStatus = text ?? "";
+            string next = text ?? "";
+            // 面板打开时 UI 每秒喂一次同样的页脚文本；不比较的话整窗每秒白重绘一次。
+            if (string.Equals(_footerStatus, next, StringComparison.Ordinal))
+            {
+                return;
+            }
+            _footerStatus = next;
             Invalidate();
         }
 
         public void SetRefreshing(bool refreshing)
         {
+            if (_refreshing == refreshing)
+            {
+                return;
+            }
             _refreshing = refreshing;
             Invalidate();
         }
@@ -1702,6 +1717,15 @@ namespace DeviceBattery
                 }
                 _dragMoved = false;
             }
+            if (e.Button == MouseButtons.Right && !EmbeddedViewActive && _snapshot != null &&
+                _snapshot.Devices.Count > 0)
+            {
+                int index = CardIndexAt(e.Location);
+                if (index >= 0 && index < _snapshot.Devices.Count)
+                {
+                    ShowCardMenu(_snapshot.Devices[index], e.Location);
+                }
+            }
             base.OnMouseUp(e);
         }
 
@@ -1849,10 +1873,8 @@ namespace DeviceBattery
 
             if (_snapshot != null && _snapshot.Devices.Count > 0)
             {
-                int offset = e.Y - ContentTop + _scrollOffset;
-                int index = offset / CardStride;
-                int within = offset % CardStride;
-                if (index >= 0 && index < _snapshot.Devices.Count && within >= 0 && within < CardHeight)
+                int index = CardIndexAt(e.Location);
+                if (index >= 0 && index < _snapshot.Devices.Count)
                 {
                     Action<string> handler = DeviceRefreshRequested;
                     if (handler != null)
@@ -1865,19 +1887,125 @@ namespace DeviceBattery
 
         private bool CardContains(Point point)
         {
+            return CardIndexAt(point) >= 0;
+        }
+
+        /// <summary>
+        /// 命中测试：Y 交给 PanelPlacement.CardIndexAt（与绘制共用卡片步进），
+        /// X 必须落在卡片左右边距内。返回 -1 表示没命中任何可见卡片。
+        /// </summary>
+        private int CardIndexAt(Point point)
+        {
             if (_snapshot == null || _snapshot.Devices.Count == 0)
             {
-                return false;
+                return -1;
             }
-            int top = ContentTop;
-            if (point.Y < top || point.Y >= top + ViewportHeight)
+            if (point.X < CardLeft || point.X > CardLeft + CardWidth)
             {
-                return false;
+                return -1;
             }
-            int offset = point.Y - top + _scrollOffset;
-            int index = offset / CardStride;
-            int within = offset % CardStride;
-            return index >= 0 && index < _snapshot.Devices.Count && within >= 0 && within < CardHeight;
+            return PanelPlacement.CardIndexAt(point.Y, ContentTop, _scrollOffset,
+                CardHeight, CardGap, _snapshot.Devices.Count);
+        }
+
+        /// <summary>
+        /// 卡片右键菜单：内容由 DeviceActions 纯模型决定，这里只负责把动作接到事件上。
+        /// 菜单打开期间通过 SetMenuOpen 暂停“失焦/外部点击收起”，否则菜单一弹面板就没了。
+        /// </summary>
+        private void ShowCardMenu(DeviceState device, Point location)
+        {
+            if (device == null)
+            {
+                return;
+            }
+            if (_cardMenu != null && _cardMenu.Visible)
+            {
+                // 菜单已经开着又右键另一张卡片：先关旧的，Closed 会把计数减回去。
+                _cardMenu.Close();
+            }
+            if (_cardMenu == null)
+            {
+                _cardMenu = new ContextMenuStrip();
+                _cardMenu.ShowImageMargin = false;
+                _cardMenu.Closed += delegate { SetMenuOpen(false); };
+            }
+            while (_cardMenu.Items.Count > 0)
+            {
+                _cardMenu.Items[0].Dispose();
+            }
+
+            bool pinned = string.Equals(AppSettings.Current.TrayDeviceId, device.Id, StringComparison.Ordinal);
+            List<DeviceActionItem> actions = DeviceActions.Build(device, pinned);
+            for (int i = 0; i < actions.Count; i++)
+            {
+                DeviceActionItem action = actions[i];
+                if (action.SeparatorBefore)
+                {
+                    _cardMenu.Items.Add(new ToolStripSeparator());
+                }
+                ToolStripMenuItem item = new ToolStripMenuItem(action.Text);
+                item.Enabled = action.Enabled;
+                DeviceActionKind kind = action.Kind;
+                DeviceState captured = device;
+                item.Click += delegate { ExecuteCardAction(kind, captured); };
+                _cardMenu.Items.Add(item);
+            }
+            ThemeMenu.Apply(_cardMenu);
+            try
+            {
+                SetMenuOpen(true);
+                _cardMenu.Show(this, location);
+            }
+            catch (Exception ex)
+            {
+                SetMenuOpen(false);
+                Log.Warn("设备卡片菜单打开失败：" + ex.Message);
+            }
+        }
+
+        private void ExecuteCardAction(DeviceActionKind kind, DeviceState device)
+        {
+            if (device == null)
+            {
+                return;
+            }
+            // 正常鼠标点击时下拉会自己关；用键盘/UIA 触发时不一定，
+            // 这里显式关一次，避免菜单挂在那里挡住面板、还把 _menuOpenCount 留在打开态。
+            if (_cardMenu != null && _cardMenu.Visible)
+            {
+                _cardMenu.Close();
+            }
+            try
+            {
+                if (kind == DeviceActionKind.Refresh)
+                {
+                    Action<string> refresh = DeviceRefreshRequested;
+                    if (refresh != null) refresh(device.Id);
+                }
+                else if (kind == DeviceActionKind.History)
+                {
+                    Action<string> history = HistoryForDeviceRequested;
+                    if (history != null) history(device.Id);
+                }
+                else if (kind == DeviceActionKind.PinToTray)
+                {
+                    Action<string> pin = PinToTrayRequested;
+                    if (pin != null) pin(device.Id);
+                }
+                else if (kind == DeviceActionKind.Hide)
+                {
+                    Action<string> hide = HideDeviceRequested;
+                    if (hide != null) hide(device.Id);
+                }
+                else if (kind == DeviceActionKind.CopyInfo)
+                {
+                    Clipboard.SetText(DeviceActions.BuildCopyText(device));
+                }
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("设备卡片动作失败：" + ex.Message);
+            }
         }
 
         private void Raise(EventHandler handler)
@@ -1909,6 +2037,11 @@ namespace DeviceBattery
             if (disposing)
             {
                 _outsideTimer.Dispose();
+                if (_cardMenu != null)
+                {
+                    _cardMenu.Dispose();
+                    _cardMenu = null;
+                }
             }
             base.Dispose(disposing);
         }

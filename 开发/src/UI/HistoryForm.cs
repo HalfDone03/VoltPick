@@ -4,7 +4,9 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.Globalization;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows.Forms;
 
 namespace DeviceBattery
@@ -28,17 +30,30 @@ namespace DeviceBattery
         private readonly Label _note;
         private readonly Button _clear;
         private readonly Button _refresh;
+        private readonly Button _export;
         private readonly Button _close;
         private readonly Timer _timer;
         private readonly FontBag _fonts = new FontBag();
         private List<BatteryHistorySeries> _series = new List<BatteryHistorySeries>();
         private readonly BatterySnapshot _snapshot;
+        private readonly Func<BatterySnapshot> _snapshotProvider;
         private string _selectedId;
         private float _scale = 1f;
 
         public HistoryForm(string initialDeviceId, BatterySnapshot snapshot = null)
+            : this(initialDeviceId, snapshot, null)
+        {
+        }
+
+        /// <summary>
+        /// snapshotProvider 用于“统计”页：窗口可能开很久，剩余时间/充满时间必须按
+        /// 当前读数算，而不是打开窗口那一刻的旧快照。null 时仍用构造时的 snapshot。
+        /// </summary>
+        internal HistoryForm(string initialDeviceId, BatterySnapshot snapshot,
+            Func<BatterySnapshot> snapshotProvider)
         {
             _snapshot = snapshot;
+            _snapshotProvider = snapshotProvider;
             _selectedId = initialDeviceId;
             Text = "VoltPick · 电量历史";
             AppIcon.Apply(this);
@@ -81,6 +96,10 @@ namespace DeviceBattery
             _refresh = MakeButton("刷新");
             _refresh.Click += delegate { RefreshData(); };
             Controls.Add(_refresh);
+
+            _export = MakeButton("导出 CSV");
+            _export.Click += delegate { ExportCsv(); };
+            Controls.Add(_export);
 
             _clear = MakeButton("清空");
             _clear.Click += delegate { ClearHistory(); };
@@ -233,9 +252,12 @@ namespace DeviceBattery
                 _note.Location = new Point(Px(16), ClientSize.Height - Px(68));
                 _note.Size = new Size(Math.Max(Px(120), ClientSize.Width - Px(32)), Px(22));
 
-                _close.Location = new Point(ClientSize.Width - Px(22) - Px(64),
-                    ClientSize.Height - Px(38));
+                int closeLeft = ClientSize.Width - Px(22) - Px(64);
+                _close.Location = new Point(closeLeft, ClientSize.Height - Px(38));
                 _close.Size = new Size(Px(64), Px(28));
+                // CSV 按钮放在「关闭」左边；最小窗口 560 时仍有余量，不会压到说明文字。
+                _export.Location = new Point(closeLeft - Px(8) - Px(104), ClientSize.Height - Px(38));
+                _export.Size = new Size(Px(104), Px(28));
             }
             finally
             {
@@ -390,12 +412,14 @@ namespace DeviceBattery
                     ? "连接设备并成功读取一次电量后，这里会自动开始记录。"
                     : "历史记录已关闭；把 settings.json 里的 historyEnabled 改成 true 并重启即可开启。";
                 _clear.Enabled = false;
+                _export.Enabled = false;
                 _chart.Invalidate();
                 return;
             }
 
             _devices.Enabled = true;
             _clear.Enabled = true;
+            _export.Enabled = true;
             int index = 0;
             if (!string.IsNullOrEmpty(selected))
             {
@@ -433,9 +457,10 @@ namespace DeviceBattery
                 int? currentPercent = null;
                 bool? currentCharging = null;
                 // 当前设备若还在连接中，用它的读数补「剩余时间 / 还需多久充满」。
-                if (_snapshot != null)
+                BatterySnapshot snapshot = _snapshotProvider != null ? _snapshotProvider() : _snapshot;
+                if (snapshot != null)
                 {
-                    DeviceState current = _snapshot.Find(choice.Series.Id);
+                    DeviceState current = snapshot.Find(choice.Series.Id);
                     if (current != null && current.HasValue)
                     {
                         currentPercent = current.PercentOrZero;
@@ -530,6 +555,64 @@ namespace DeviceBattery
                 "会同时删除 battery-history.json 及其 .bak、.tmp 备份；" +
                 "设备记录、重命名和低电提醒状态不受影响。此操作不可撤销。",
                 devices, samples);
+        }
+
+        /// <summary>托盘卡片右键“查看这台历史”时切换设备；窗口已打开也复用。</summary>
+        internal void SelectDevice(string id)
+        {
+            _selectedId = id ?? "";
+            if (_devices.Items.Count > 0)
+            {
+                _devices.SelectedIndex = -1;
+            }
+            RefreshData();
+        }
+
+        /// <summary>导出当前设备、当前范围的采样为 CSV；UTF-8 BOM 让 Excel 直接认中文。</summary>
+        private void ExportCsv()
+        {
+            HistoryChoice choice = _devices.SelectedItem as HistoryChoice;
+            if (choice == null || choice.Series == null)
+            {
+                MessageBox.Show(this, "还没有可导出的设备历史。", "VoltPick",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            DateTime to = DateTime.Now;
+            // “统计”页展示的是最近 7 天数据，导出也按 7 天；其余按当前下拉范围。
+            DateTime from = to.AddHours(_range.SelectedIndex == 0 ? -24 : -24 * 7);
+            int rows;
+            string csv = BatteryHistoryExport.BuildCsv(choice.Series, from, to, out rows);
+            if (rows == 0)
+            {
+                MessageBox.Show(this, "所选范围内没有采样，未导出。", "VoltPick",
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+
+            using (SaveFileDialog dialog = new SaveFileDialog())
+            {
+                dialog.Title = "导出电量历史";
+                dialog.Filter = "CSV 文件 (*.csv)|*.csv|所有文件 (*.*)|*.*";
+                dialog.FileName = BatteryHistoryExport.SuggestFileName(choice.Series.Name, DateTime.Now);
+                dialog.RestoreDirectory = true;
+                if (dialog.ShowDialog(this) != DialogResult.OK)
+                {
+                    return;
+                }
+                try
+                {
+                    File.WriteAllText(dialog.FileName, csv, new UTF8Encoding(true));
+                    MessageBox.Show(this, "已导出 " + rows + " 行到：" + Environment.NewLine + dialog.FileName,
+                        "VoltPick", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                }
+                catch (Exception ex)
+                {
+                    Log.Error("导出电量历史失败：" + ex.Message);
+                    MessageBox.Show(this, "导出失败：" + ex.Message, "VoltPick",
+                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
+            }
         }
 
         private void ClearHistory()

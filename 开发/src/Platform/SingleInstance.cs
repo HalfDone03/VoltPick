@@ -5,7 +5,36 @@ namespace DeviceBattery
 {
     internal static class SingleInstance
     {
+        /// <summary>托盘主实例的互斥体名；--once 用它判断是否已有实例在跑。</summary>
+        internal const string MutexName = "VoltPick.SingleInstance";
         private const string EventName = "VoltPick.ShowPanel";
+
+        /// <summary>
+        /// 只查询、不创建：已有托盘实例时返回 true。--once 不能和主实例同时查询
+        /// 同一批 HID 设备，否则会互相干扰、把“打不开设备”误报成“设备没响应”。
+        /// </summary>
+        internal static bool IsRunning()
+        {
+            try
+            {
+                using (Mutex existing = Mutex.OpenExisting(MutexName))
+                {
+                    return existing != null;
+                }
+            }
+            catch (WaitHandleCannotBeOpenedException)
+            {
+                return false;
+            }
+            catch (UnauthorizedAccessException)
+            {
+                return false;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
 
         private static readonly object Gate = new object();
         private static EventWaitHandle _handle;

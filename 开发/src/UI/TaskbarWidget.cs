@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Windows.Forms;
 
 namespace DeviceBattery
@@ -36,6 +37,15 @@ namespace DeviceBattery
         private int _hoverIndex = -1;
         private int _screenX;
         private int _screenY;
+        // 每秒都会走一次 Reposition；数据/任务栏都没变时不该重新合成位图。
+        private string _renderKey;
+        private int _lastX = int.MinValue;
+        private int _lastY = int.MinValue;
+        // legacy 自绘路径每帧都要三档字体：按当前缩放缓存，别每秒 new/dispose 三次。
+        private Font _legacyIconFont;
+        private Font _legacyNumberFont;
+        private Font _legacyBoltFont;
+        private int _legacyFontPx = -1;
 
         // 分层窗口路径（UpdateLayeredWindow）在本机 WinForms 下能定位、能看到窗口，
         // 但逐像素 alpha 位图没有合成到屏幕（截图/OCR 都看不到字形）。
@@ -87,6 +97,10 @@ namespace DeviceBattery
         public void Start()
         {
             if (!IsHandleCreated) { CreateHandle(); }
+            // 重新启动时强制完整渲染一次，避免沿用 Stop 之前的缓存位置。
+            _renderKey = null;
+            _lastX = int.MinValue;
+            _lastY = int.MinValue;
             // 必须作为任务栏的子窗口，否则会被任务栏盖住（分层/工具窗仍在其下）。
             IntPtr taskbar = Native.FindWindow("Shell_TrayWnd", null);
             if (taskbar != IntPtr.Zero)
@@ -151,34 +165,26 @@ namespace DeviceBattery
             int barHeight = Math.Max(24, Math.Min(64, Native.GetSystemMetrics(Native.SM_CYSCREEN) > 0
                 ? Math.Max(24, Math.Min(64, 40)) : 40));
 
-            List<DeviceState> devices = DeviceVisibility.ConnectedDevices(_snapshot);
-            List<TaskbarPiece> pieces = new List<TaskbarPiece>();
-            if (devices.Count == 0)
+            // 每秒都会进来一次：数据、明暗、缩放、条高都没变时不要重新合成位图，
+            // 也不要每一帧都给任务栏子窗口发 SetWindowPos + Invalidate。
+            string key = BuildRenderKey(_snapshot, _light, factor, barHeight);
+            bool needCompose = !string.Equals(key, _renderKey, StringComparison.Ordinal) ||
+                               _layout == null || _width <= 0 || _height <= 0;
+            if (needCompose)
             {
-                pieces.Add(TaskbarStripStyle.UnknownDevicePiece(_light));
+                List<TaskbarPiece> pieces = BuildPieces();
+                IntPtr iconFont = TaskbarStripRenderer.GetFont((int)Math.Round(16 * factor), 400,
+                    "Segoe Fluent Icons", "Segoe MDL2 Assets");
+                IntPtr textFont = TaskbarStripRenderer.GetFont((int)Math.Round(13 * factor), 400,
+                    "Segoe UI Variable Text", "Segoe UI");
+                TaskbarStripRenderer.Layout layout = TaskbarStripRenderer.Compose(
+                    pieces, _light, factor, iconFont, textFont, barHeight);
+                _layout = layout;
+                // 自绘路径的 GDI+ 字宽比 GDI 墨迹略宽，多留 12px 防止数字被裁掉。
+                _width = layout.Width + (UseLegacyPaint ? (int)Math.Round(12 * factor) : 0);
+                _height = layout.Height;
+                _renderKey = key;
             }
-            else
-            {
-                for (int i = 0; i < devices.Count; i++)
-                {
-                    TaskbarStripStyle.AddDevice(pieces, devices[i], i, _light);
-                    if (i + 1 < devices.Count && pieces.Count > 0)
-                    {
-                        pieces[pieces.Count - 1].GapAfter = TaskbarStripStyle.GapBetweenDevices;
-                    }
-                }
-            }
-
-            IntPtr iconFont = TaskbarStripRenderer.GetFont((int)Math.Round(16 * factor), 400,
-                "Segoe Fluent Icons", "Segoe MDL2 Assets");
-            IntPtr textFont = TaskbarStripRenderer.GetFont((int)Math.Round(13 * factor), 400,
-                "Segoe UI Variable Text", "Segoe UI");
-            TaskbarStripRenderer.Layout layout = TaskbarStripRenderer.Compose(
-                pieces, _light, factor, iconFont, textFont, barHeight);
-            _layout = layout;
-            // 自绘路径的 GDI+ 字宽比 GDI 墨迹略宽，多留 12px 防止数字被裁掉。
-            _width = layout.Width + (UseLegacyPaint ? (int)Math.Round(12 * factor) : 0);
-            _height = layout.Height;
 
             Native.RECT trayRect;
             if (!Native.TryGetTrayRect(out trayRect))
@@ -196,20 +202,72 @@ namespace DeviceBattery
             int x = parented ? screenX - barRect.Left : screenX;
             int y = parented ? screenY - barRect.Top : screenY;
 
+            if (!needCompose && x == _lastX && y == _lastY)
+            {
+                return;
+            }
+            _lastX = x;
+            _lastY = y;
+
             if (!UseLegacyPaint)
             {
                 // 分层窗口的位置和尺寸都由 UpdateLayeredWindow 的 pptDst/psize 提交，
                 // 不要再调 SetWindowPos：两次改位置会互相覆盖，窗口会落到 (0,0)。
                 Native.SetWindowPos(Handle, Native.HwndTop, 0, 0, _width, _height,
                     SWP_NOACTIVATE | SWP_NOMOVE);
-                CommitLayered(layout, x, y);
+                CommitLayered(_layout, x, y);
             }
             else
             {
                 // 自绘路径：ClientSize 由 SetWindowPos 改，随后 OnPaint 按同一组 Piece 绘制。
                 Native.SetWindowPos(Handle, Native.HwndTop, x, y, _width, _height,
                     SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                Invalidate();
+                // 只是挪位置时窗口内容会跟着搬，不需要重画；只有内容变了才 Invalidate。
+                if (needCompose)
+                {
+                    Invalidate();
+                }
+            }
+        }
+
+        /// <summary>
+        /// 渲染指纹：只包含任务栏条真正画出来的东西（设备顺序、电量、状态、充电、类别）
+        /// 以及明暗/缩放/条高。快照里更新时间、错误文本、隐藏数量变化都不会触发重绘。
+        /// </summary>
+        internal static string BuildRenderKey(BatterySnapshot snapshot, bool light, float scale, int barHeight)
+        {
+            List<DeviceState> devices = DeviceVisibility.ConnectedDevices(snapshot);
+            StringBuilder key = new StringBuilder(128);
+            key.Append(light ? 'L' : 'D').Append('|')
+                .Append(barHeight).Append('|')
+                .Append((int)Math.Round(scale * 100)).Append('|');
+            for (int i = 0; i < devices.Count; i++)
+            {
+                DeviceState device = devices[i];
+                if (device == null)
+                {
+                    key.Append("-;");
+                    continue;
+                }
+                key.Append(device.Id).Append('=')
+                    .Append(device.HasValue ? device.PercentOrZero : -1).Append(',')
+                    .Append((int)device.Status).Append(',')
+                    .Append(device.LastReading != null && device.LastReading.Charging.HasValue
+                        ? (device.LastReading.Charging.Value ? 1 : 0) : -1)
+                    .Append(',')
+                    .Append((int)device.Category).Append(';');
+            }
+            return key.ToString();
+        }
+
+        /// <summary>系统任务栏明暗/主题变化时强制重算一次；每秒轮询本身不读注册表。</summary>
+        internal void RefreshTheme()
+        {
+            _light = Theme.IsSystemTaskbarDark() == false;
+            _renderKey = null;
+            if (_check.Enabled && !_failed)
+            {
+                Reposition();
             }
         }
 
@@ -343,9 +401,10 @@ namespace DeviceBattery
             int pad = (int)Math.Round(TaskbarStripStyle.Pad * scale);
             int x = pad;
             int y = Math.Max(0, (ClientSize.Height - (int)Math.Round(16 * scale)) / 2 - 2);
-            Font iconFont = MakeLegacyFont((int)Math.Round(16 * scale), "Segoe Fluent Icons", "Segoe MDL2 Assets");
-            Font numberFont = MakeLegacyFont((int)Math.Round(13 * scale), "Segoe UI Variable Text", "Segoe UI");
-            Font boltFont = MakeLegacyFont((int)Math.Round(11 * scale), "Segoe Fluent Icons", "Segoe MDL2 Assets");
+            EnsureLegacyFonts(scale);
+            Font iconFont = _legacyIconFont;
+            Font numberFont = _legacyNumberFont;
+            Font boltFont = _legacyBoltFont;
             List<TaskbarPiece> pieces = BuildPieces();
             for (int i = 0; i < pieces.Count; i++)
             {
@@ -364,9 +423,34 @@ namespace DeviceBattery
                     : (int)Math.Round(g.MeasureString(piece.Text, font).Width * 0.85f);
                 x += advance + (int)Math.Round(piece.GapAfter * scale);
             }
-            iconFont.Dispose();
-            numberFont.Dispose();
-            boltFont.Dispose();
+        }
+
+        /// <summary>
+        /// legacy 路径每次重绘都要用三档字体。字体句柄创建不便宜，而且旧代码
+        /// 每帧 new 三次再 Dispose 三次；这里按当前缩放缓存，DPI 变化时才重建。
+        /// </summary>
+        private void EnsureLegacyFonts(float scale)
+        {
+            int iconPx = Math.Max(1, (int)Math.Round(16 * scale));
+            if (_legacyIconFont != null && _legacyFontPx == iconPx)
+            {
+                return;
+            }
+            DisposeLegacyFonts();
+            _legacyIconFont = MakeLegacyFont(iconPx, "Segoe Fluent Icons", "Segoe MDL2 Assets");
+            _legacyNumberFont = MakeLegacyFont(Math.Max(1, (int)Math.Round(13 * scale)),
+                "Segoe UI Variable Text", "Segoe UI");
+            _legacyBoltFont = MakeLegacyFont(Math.Max(1, (int)Math.Round(11 * scale)),
+                "Segoe Fluent Icons", "Segoe MDL2 Assets");
+            _legacyFontPx = iconPx;
+        }
+
+        private void DisposeLegacyFonts()
+        {
+            if (_legacyIconFont != null) { _legacyIconFont.Dispose(); _legacyIconFont = null; }
+            if (_legacyNumberFont != null) { _legacyNumberFont.Dispose(); _legacyNumberFont = null; }
+            if (_legacyBoltFont != null) { _legacyBoltFont.Dispose(); _legacyBoltFont = null; }
+            _legacyFontPx = -1;
         }
 
         private static Font MakeLegacyFont(int size, string preferred, string fallback)
@@ -406,6 +490,7 @@ namespace DeviceBattery
             if (disposing)
             {
                 _check.Dispose();
+                DisposeLegacyFonts();
                 if (_card != null && !_card.IsDisposed) _card.Dispose();
             }
             base.Dispose(disposing);
