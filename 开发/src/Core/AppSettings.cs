@@ -49,10 +49,10 @@ namespace DeviceBattery
         // 托盘电量数字旁显示设备类别图标（鼠标/键盘/耳机/手柄）。
         // 已废弃：由 TrayIconLayout 取代。保留字段只为兼容旧配置文件，不再参与渲染。
         public bool TrayShowCategoryIcon = false;
-        // 托盘图标内容："digits" = 只有电量数字（默认）；"device" = 设备图形 + 电量。
-        public string TrayIconLayout = "digits";
-        // 一次性迁移标记：旧版本默认是 "device"，升级后强制回到 "digits"。
-        public bool IconLayoutMigrated = false;
+        // 托盘图标内容："device" = 设备类型图标 + 电量（默认）；"digits" = 只有电量数字。
+        public string TrayIconLayout = "device";
+        // 一次性迁移标记：旧版本默认纯数字，升级后第一次加载改成设备图标；之后尊重用户选择。
+        public bool DeviceIconDefaultMigrated = true;
         public bool HistoryEnabled = true;
         public bool PortableMode = false;
         public bool FirstRunHintShown = false;
@@ -90,6 +90,7 @@ namespace DeviceBattery
         private static bool _knownDevicesDirty;
         private static DateTime _knownDevicesSavedAt = DateTime.MinValue;
         private static bool _dndParseWarned;
+        private static bool _deviceIconMigratedThisLoad;
 
         public static SettingsData Current = new SettingsData();
 
@@ -172,9 +173,16 @@ namespace DeviceBattery
                     {
                         throw new InvalidDataException("配置根节点不是对象");
                     }
+                    _deviceIconMigratedThisLoad = false;
                     ReadRoot(root);
                     Current.PortableMode = IsPortable;
                     Log.Info("设置已载入：" + path);
+                    if (_deviceIconMigratedThisLoad)
+                    {
+                        // 迁移结果必须落盘，否则用户下次启动会再次被覆盖。
+                        _deviceIconMigratedThisLoad = false;
+                        Save();
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -961,17 +969,14 @@ namespace DeviceBattery
             Current.CustomColorArgb = GetInt(root, "customColorArgb", unchecked((int)0xFF22C55E));
             Current.ShowVoltage = GetBool(root, "showVoltage", true);
             Current.TrayShowCategoryIcon = GetBool(root, "trayShowCategoryIcon", false);
-            // 一次性迁移：旧版本默认是"设备图形 + 电量"，用户已明确要求回到纯数字，
-            // 所以首次读到旧配置时强制改回 "digits"，之后尊重用户自己的选择。
-            Current.IconLayoutMigrated = GetBool(root, "iconLayoutMigrated", false);
-            if (!Current.IconLayoutMigrated)
+            Current.TrayIconLayout = NormalizeIconLayout(GetString(root, "trayIconLayout", "device"));
+            Current.DeviceIconDefaultMigrated = GetBool(root, "deviceIconDefaultMigrated", false);
+            if (!Current.DeviceIconDefaultMigrated)
             {
-                Current.TrayIconLayout = "digits";
-                Current.IconLayoutMigrated = true;
-            }
-            else
-            {
-                Current.TrayIconLayout = NormalizeIconLayout(GetString(root, "trayIconLayout", "digits"));
+                // 旧版本默认纯数字；升级后只改一次默认值，之后用户在设置里选的 digits 会保留。
+                Current.TrayIconLayout = "device";
+                Current.DeviceIconDefaultMigrated = true;
+                _deviceIconMigratedThisLoad = true;
             }
             Current.HistoryEnabled = GetBool(root, "historyEnabled", true);
             Current.FirstRunHintShown = GetBool(root, "firstRunHintShown", false);
@@ -1118,7 +1123,7 @@ namespace DeviceBattery
             root["showVoltage"] = Current.ShowVoltage;
             root["trayShowCategoryIcon"] = Current.TrayShowCategoryIcon;
             root["trayIconLayout"] = NormalizeIconLayout(Current.TrayIconLayout);
-            root["iconLayoutMigrated"] = Current.IconLayoutMigrated;
+            root["deviceIconDefaultMigrated"] = Current.DeviceIconDefaultMigrated;
             root["historyEnabled"] = Current.HistoryEnabled;
             root["portableMode"] = IsPortable;
             root["firstRunHintShown"] = Current.FirstRunHintShown;
@@ -1243,27 +1248,27 @@ namespace DeviceBattery
             return "soft";
         }
 
-        /// <summary>托盘图标内容：device = 设备图形 + 电量（默认）；digits = 只看电量数字。</summary>
+        /// <summary>托盘图标内容：device = 设备类型图标 + 电量（默认）；digits = 只看电量数字。</summary>
         internal static string NormalizeIconLayout(string value)
         {
-            if (string.Equals(value, "device", StringComparison.OrdinalIgnoreCase)) return "device";
-            return "digits";
+            if (string.Equals(value, "digits", StringComparison.OrdinalIgnoreCase)) return "digits";
+            return "device";
         }
 
         /// <summary>设置页「图标内容」下拉框的选项文字，顺序与键值一一对应。</summary>
         internal static readonly string[] IconLayoutLabels = new string[]
         {
-            "仅电量数字", "设备图形 + 电量"
+            "设备类型图标 + 电量", "仅电量数字"
         };
 
         internal static string IconLayoutKey(int index)
         {
-            return index == 1 ? "device" : "digits";
+            return index == 1 ? "digits" : "device";
         }
 
         internal static int IconLayoutIndex(string value)
         {
-            return string.Equals(NormalizeIconLayout(value), "device", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+            return string.Equals(NormalizeIconLayout(value), "digits", StringComparison.OrdinalIgnoreCase) ? 1 : 0;
         }
 
         private static readonly string[] IconFontKeys = new string[]

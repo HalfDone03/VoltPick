@@ -16,8 +16,9 @@ internal static class TestHarness
     // 305（基线）+ 23（键盘）+ 38（耳机）+ 23（鼠标）+ 10（手柄）+ 7（AirPods）
     //   + 19（历史统计）+ 5（新增设置项）+ 31（任务栏显示含托盘色）+ 8（托盘类别图标）
     //   + 35（v1.1：档位/CSV/卡片动作/命中/增量发现/渲染指纹/报告路径/顺序）= 511
-    //   + 2（历史修订号：采样递增、同值不递增，供历史页跳过无变化的 30 秒重建）= 513。
-    private const int ExpectedChecks = 513;
+    //   + 2（历史修订号：采样递增、同值不递增，供历史页跳过无变化的 30 秒重建）= 513
+    //   + 2（旧配置迁移到设备图标、迁移后显式 digits 保留）= 515。
+    private const int ExpectedChecks = 515;
 
     private static int _passed;
     private static int _failed;
@@ -1313,6 +1314,7 @@ internal static class TestHarness
         CheckNewSettingsRoundTrip();
         CheckTaskbarDisplay();
         CheckV11Features();
+        CheckTrayIconDefaultMigration();
 
         Console.WriteLine();
         Console.WriteLine(string.Format("结果：{0} 通过，{1} 失败（期望 {2} 条）", _passed, _failed, ExpectedChecks));
@@ -1988,12 +1990,12 @@ internal static class TestHarness
         }
 
         // 图标内容设置：默认 device，非法值回落 device，digits 可正确读写。
-        // 默认回到纯数字：用户明确不要"图形 + 数字"。
-        Check("图标内容默认纯数字且非法值回落",
-            AppSettings.NormalizeIconLayout(null) == "digits" &&
-            AppSettings.NormalizeIconLayout("bogus") == "digits" &&
+        Check("图标内容默认设备图标且 digits 可读写",
+            AppSettings.NormalizeIconLayout(null) == "device" &&
+            AppSettings.NormalizeIconLayout("bogus") == "device" &&
+            AppSettings.NormalizeIconLayout("digits") == "digits" &&
             AppSettings.NormalizeIconLayout("device") == "device",
-            AppSettings.NormalizeIconLayout(null) + "/" + AppSettings.NormalizeIconLayout("device"));
+            AppSettings.NormalizeIconLayout(null) + "/" + AppSettings.NormalizeIconLayout("digits"));
 
         // 托盘图标状态色：显式固定色优先，自动配色才按低电/充电/满电分级。
         bool savedAutoColor = AppSettings.Current.AutoColor;
@@ -2061,6 +2063,42 @@ internal static class TestHarness
             AppSettings.ConfigDirectoryOverride = null;
             AppSettings.Current = new SettingsData();
             try { System.IO.Directory.Delete(dir, true); } catch (Exception) { }
+        }
+    }
+
+    /// <summary>托盘图标默认从 digits 迁到 device；迁移后用户显式选择要保留。</summary>
+    private static void CheckTrayIconDefaultMigration()
+    {
+        Console.WriteLine();
+        Console.WriteLine("=== 托盘图标默认迁移 ===");
+        string directory = Path.Combine(Path.GetTempPath(),
+            "VoltPick.IconMigrate." + Guid.NewGuid().ToString("N"));
+        string previous = AppSettings.ConfigDirectoryOverride;
+        try
+        {
+            Directory.CreateDirectory(directory);
+            File.WriteAllText(Path.Combine(directory, "settings.json"),
+                "{\"trayIconLayout\":\"digits\"}", new UTF8Encoding(false));
+            AppSettings.ConfigDirectoryOverride = directory;
+            AppSettings.Current = new SettingsData();
+            AppSettings.Load();
+            Check("旧配置迁移到设备图标",
+                AppSettings.Current.TrayIconLayout == "device" && AppSettings.Current.DeviceIconDefaultMigrated,
+                AppSettings.Current.TrayIconLayout);
+
+            AppSettings.Current.TrayIconLayout = "digits";
+            AppSettings.Save();
+            AppSettings.Current = new SettingsData();
+            AppSettings.Load();
+            Check("迁移后显式 digits 保留",
+                AppSettings.Current.TrayIconLayout == "digits" && AppSettings.Current.DeviceIconDefaultMigrated,
+                AppSettings.Current.TrayIconLayout);
+        }
+        finally
+        {
+            AppSettings.ConfigDirectoryOverride = previous;
+            AppSettings.Current = new SettingsData();
+            try { Directory.Delete(directory, true); } catch (Exception) { }
         }
     }
 
