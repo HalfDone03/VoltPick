@@ -19,8 +19,9 @@ internal static class TestHarness
     //   + 2（历史修订号：采样递增、同值不递增，供历史页跳过无变化的 30 秒重建）= 513
     //   + 16（任务栏挂件移植：品牌/标签/布局/循环/迁移）
     //   + 1（单设备/品牌色设置往返）
-    //   + 7（任务栏排版重做：图标列/纯数字模式/分列/高 DPI/显示内容往返）= 538。
-    private const int ExpectedChecks = 538;
+    //   + 7（任务栏排版重做：图标列/纯数字模式/分列/高 DPI/显示内容往返）
+    //   + 1（滚轮消息号在 WM_APP 段）= 539。
+    private const int ExpectedChecks = 539;
 
     private static int _passed;
     private static int _failed;
@@ -2183,6 +2184,8 @@ internal static class TestHarness
         Check("滚轮循环", TaskbarCycle.Next(1, 3, -1) == 0 &&
             TaskbarCycle.Next(1, 3, 1) == 2 && TaskbarCycle.Next(0, 3, -1) == 2,
             "cycle");
+        Check("滚轮消息号在 WM_APP 段", TaskbarWheelHook.WmWidgetWheel == 0x0400 + 30,
+            "0x" + TaskbarWheelHook.WmWidgetWheel.ToString("X4"));
 
         string directory = Path.Combine(Path.GetTempPath(),
             "VoltPick.TaskbarMigrate." + Guid.NewGuid().ToString("N"));

@@ -114,6 +114,15 @@ namespace DeviceBattery
         public void SetSnapshot(BatterySnapshot snapshot)
         {
             _snapshot = snapshot;
+            // 每秒都会进来一次；先比渲染指纹，没变就整段跳过，
+            // 避免每秒重建 items、重装钩子、重算布局。
+            float factor = UiScale.RawFactor(this);
+            string key = BuildInstanceKey(factor, TaskbarReferenceRenderer.HeightFor(factor));
+            if (_check.Enabled && string.Equals(key, _renderKey, StringComparison.Ordinal) &&
+                _layout != null && _width > 0)
+            {
+                return;
+            }
             RefreshItems();
             if (_check.Enabled)
             {
@@ -150,6 +159,13 @@ namespace DeviceBattery
                 _check.Enabled && !_failed)
             {
                 Reposition();
+                return;
+            }
+            // 滚轮钩子只负责投递这条消息，真正的切换在这里做：
+            // 此时已在正常消息循环里，可以安全建窗、改位置、重绘。
+            if (m.Msg == TaskbarWheelHook.WmWidgetWheel)
+            {
+                Cycle(m.WParam.ToInt32() < 0 ? -1 : 1);
             }
         }
 
@@ -214,6 +230,10 @@ namespace DeviceBattery
             _lastY = y;
             Native.SetWindowPos(Handle, Native.HwndTop, x, y, _width, _height,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            if (_wheel != null && _wheel.Installed)
+            {
+                _wheel.SetBounds(WidgetBounds());
+            }
             if (needCompose)
             {
                 Invalidate();
@@ -394,15 +414,19 @@ namespace DeviceBattery
             }
             if (_wheel != null && _wheel.Installed)
             {
+                // 已经装好：只同步命中矩形，避免每次快照都重装钩子。
+                _wheel.SetBounds(WidgetBounds());
                 return;
             }
             DisposeWheel();
             _wheel = new TaskbarWheelHook();
-            if (!_wheel.Start(WidgetBounds, Cycle))
+            if (!_wheel.Start(Handle))
             {
                 _wheel.Dispose();
                 _wheel = null;
+                return;
             }
+            _wheel.SetBounds(WidgetBounds());
         }
 
         private void DisposeWheel()
