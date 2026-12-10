@@ -44,6 +44,8 @@ namespace DeviceBattery
         // 任务栏条点击某台设备时用：把托盘固定到该设备并打开面板。
         // 只暴露这一个动作，避免把整个 TrayApp 实例暴露出去。
         internal static Action<string> SelectDeviceAndShowPanel;
+        /// <summary>挂件右键复用同一个托盘菜单，避免两套菜单文案不一致。</summary>
+        internal static ContextMenuStrip SharedMenu;
         private BatterySnapshot _snapshot = new BatterySnapshot();
         private int _iconSize;
         private bool _renderPending;
@@ -100,6 +102,7 @@ namespace DeviceBattery
                 RebuildTraySourceMenu();
             };
             ThemeMenu.Apply(_menu);
+            SharedMenu = _menu;
 
             _tray = new NotifyIcon();
             _tray.ContextMenuStrip = _menu;
@@ -287,11 +290,17 @@ namespace DeviceBattery
             else
             {
                 DisposeSeparateIcons();
-                if (!_tray.Visible)
+                // 挂件正常显示时不再占用通知区格子：否则同一个电量会出现两次
+                // （左边挂件 + 右边托盘图标）。挂件关掉或定位失败时托盘自动回来。
+                bool showTray = ShouldShowTrayIcon();
+                if (_tray.Visible != showTray)
                 {
-                    _tray.Visible = true;
+                    _tray.Visible = showTray;
                 }
-                RenderAggregate();
+                if (showTray)
+                {
+                    RenderAggregate();
+                }
             }
             EnsureTrayIconVisible();
 
@@ -314,12 +323,33 @@ namespace DeviceBattery
         }
 
         /// <summary>
+        /// 托盘图标是否要显示：挂件正常显示时隐藏，其余情况一律显示。
+        /// 「分开显示」模式下挂件不参与，托盘仍按设备数出图标。
+        /// </summary>
+        private bool ShouldShowTrayIcon()
+        {
+            return TrayIconPolicy.ShowTrayIcon(AppSettings.Current.DisplayMode,
+                AppSettings.Current.TaskbarWidgetEnabled, !IsTaskbarWidgetShowing());
+        }
+
+        /// <summary>挂件是否正在正常显示（存在、没销毁、没回退）。</summary>
+        private bool IsTaskbarWidgetShowing()
+        {
+            return _taskbarWidget != null && !_taskbarWidget.IsDisposed && !_taskbarWidget.Failed;
+        }
+
+        /// <summary>
         /// 兜底：任何渲染分支出问题时（例如设备数量正好在切换“分开显示 / 合并显示”的过程中变化），
         /// 托盘上至少要留一个图标，不能让用户彻底找不到程序。
+        /// 挂件正常显示时例外——那时托盘本来就该隐藏。
         /// </summary>
         private void EnsureTrayIconVisible()
         {
             if (_tray.Visible)
+            {
+                return;
+            }
+            if (IsTaskbarWidgetShowing())
             {
                 return;
             }

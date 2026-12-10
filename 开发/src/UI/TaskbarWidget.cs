@@ -283,7 +283,10 @@ namespace DeviceBattery
                 }
                 using (Graphics graphics = Graphics.FromImage(_composed))
                 {
-                    graphics.Clear(Color.Transparent);
+                    // 分层窗口按 alpha 做命中测试：alpha=0 的像素会把鼠标事件直接透传给
+                    // 下面的任务栏，挂件就点不到了。铺一层 alpha=1 的底色既看不见，
+                    // 又能让整块区域都能接收左键/右键。
+                    graphics.Clear(Color.FromArgb(1, 0, 0, 0));
                     TaskbarReferenceRenderer.Draw(graphics, _layout, _fonts);
                 }
                 if (Native.PushLayeredBitmap(Handle, _composed, _screenX, _screenY))
@@ -568,6 +571,11 @@ namespace DeviceBattery
         protected override void OnMouseClick(MouseEventArgs e)
         {
             base.OnMouseClick(e);
+            if (e.Button == MouseButtons.Right)
+            {
+                ShowSharedMenu();
+                return;
+            }
             int index = _layout == null ? -1 : _layout.HitTest(e.X);
             if (index < 0 || index >= _items.Count) return;
             DeviceState device = _items[index].Device;
@@ -575,6 +583,35 @@ namespace DeviceBattery
             if (TrayApp.SelectDeviceAndShowPanel != null)
             {
                 TrayApp.SelectDeviceAndShowPanel(device.Id);
+            }
+        }
+
+        /// <summary>
+        /// 托盘图标在挂件显示时是隐藏的，所以右键菜单必须能从挂件打开，
+        /// 否则用户没法进设置或退出程序。直接复用托盘那份菜单。
+        /// </summary>
+        private void ShowSharedMenu()
+        {
+            ContextMenuStrip menu = TrayApp.SharedMenu;
+            if (menu == null || menu.IsDisposed)
+            {
+                return;
+            }
+            try
+            {
+                // 挂件平时是 WS_EX_NOACTIVATE，这种窗口收不到上下文菜单的鼠标输入，
+                // 所以弹出菜单期间临时切回可激活，菜单关闭后立刻恢复，避免长期抢焦点。
+                Native.WithActivatable(Handle, delegate
+                {
+                    menu.Show(Cursor.Position);
+                });
+                // 菜单关闭后重新提交一次像素：任务栏可能已重绘，
+                // 分层窗口内容要再推一遍，否则挂件会留一块空白。
+                menu.Closed += delegate { _renderKey = null; Render(); };
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("挂件右键菜单打开失败：" + ex.Message);
             }
         }
 

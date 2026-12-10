@@ -24,8 +24,9 @@ internal static class TestHarness
     //   + 2（显示样式统一走 trayIconLayout：digits 不画图标、device 画图标）
     //   − 2（删掉重复的 taskbarShowIcon 往返/默认断言）
     //   − 2（删掉基于 taskbarShowIcon 的覆盖式迁移断言）
-    //   + 4（旧键不覆盖 digits/device、重启后保留、旧配置默认纯数字）= 544。
-    private const int ExpectedChecks = 544;
+    //   + 4（旧键不覆盖 digits/device、重启后保留、旧配置默认纯数字）
+    //   + 4（托盘可见性：挂件显示时隐藏、失败时显示、关闭时显示、分开显示不受影响）= 548。
+    private const int ExpectedChecks = 548;
 
     private static int _passed;
     private static int _failed;
@@ -2183,6 +2184,12 @@ internal static class TestHarness
         {
             fonts.Dispose();
         }
+
+        // 托盘可见性由挂件状态决定：挂件在时隐藏托盘，避免同一个电量出现两次。
+        Check("挂件显示时隐藏托盘", !TrayIconPolicy.ShowTrayIcon("aggregate", true, false), "hidden");
+        Check("挂件失败时显示托盘", TrayIconPolicy.ShowTrayIcon("aggregate", true, true), "shown");
+        Check("挂件关闭时显示托盘", TrayIconPolicy.ShowTrayIcon("aggregate", false, false), "shown");
+        Check("分开显示不受挂件影响", TrayIconPolicy.ShowTrayIcon("separate", true, false), "shown");
 
         Check("滚轮循环", TaskbarCycle.Next(1, 3, -1) == 0 &&
             TaskbarCycle.Next(1, 3, 1) == 2 && TaskbarCycle.Next(0, 3, -1) == 2,

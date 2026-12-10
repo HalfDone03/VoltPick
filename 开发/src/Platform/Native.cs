@@ -358,6 +358,48 @@ namespace DeviceBattery
         [DllImport("gdi32.dll")]
         public static extern bool DeleteDC(IntPtr hdc);
 
+        public const int GWL_EXSTYLE = -20;
+        public const int WS_EX_NOACTIVATE = 0x08000000;
+
+        [DllImport("user32.dll")]
+        public static extern int GetWindowLong(IntPtr hWnd, int index);
+
+        [DllImport("user32.dll")]
+        public static extern int SetWindowLong(IntPtr hWnd, int index, int value);
+
+        [DllImport("user32.dll")]
+        public static extern bool SetForegroundWindow(IntPtr hWnd);
+
+        /// <summary>
+        /// 临时去掉 WS_EX_NOACTIVATE 再执行 action，结束后恢复。
+        /// 上下文菜单必须在可激活的窗口里才能收到鼠标输入，
+        /// 但挂件平时又要保持 NOACTIVATE 以免抢焦点，所以只能这样短时切换。
+        /// </summary>
+        public static void WithActivatable(IntPtr hWnd, Action action)
+        {
+            if (hWnd == IntPtr.Zero || action == null)
+            {
+                return;
+            }
+            int style = GetWindowLong(hWnd, GWL_EXSTYLE);
+            bool wasNoActivate = (style & WS_EX_NOACTIVATE) != 0;
+            try
+            {
+                if (wasNoActivate)
+                {
+                    SetWindowLong(hWnd, GWL_EXSTYLE, style & ~WS_EX_NOACTIVATE);
+                }
+                action();
+            }
+            finally
+            {
+                if (wasNoActivate)
+                {
+                    SetWindowLong(hWnd, GWL_EXSTYLE, style);
+                }
+            }
+        }
+
         [StructLayout(LayoutKind.Sequential)]
         public struct BITMAPINFOHEADER
         {
