@@ -249,19 +249,9 @@ namespace DeviceBattery
             {
                 return;
             }
-            TextRenderingHint previousHint = graphics.TextRenderingHint;
-            SmoothingMode previousSmoothing = graphics.SmoothingMode;
-            graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-            graphics.SmoothingMode = SmoothingMode.AntiAlias;
-            try
-            {
-                DrawCore(graphics, layout, fonts);
-            }
-            finally
-            {
-                graphics.TextRenderingHint = previousHint;
-                graphics.SmoothingMode = previousSmoothing;
-            }
+            // 不透明背景上 TextRenderer 走 GDI ClearType，亚像素抗锯齿比 GDI+ 更锐利，
+            // 而且和任务栏其它图标（同样 GDI 画的）风格一致。
+            DrawCore(graphics, layout, fonts);
         }
 
         private static void DrawCore(Graphics graphics, TaskbarStripLayout layout, TaskbarFonts fonts)
@@ -303,30 +293,12 @@ namespace DeviceBattery
 
         private static void DrawLeft(Graphics graphics, string text, Font font, Rectangle bounds, Color color)
         {
-            using (StringFormat format = new StringFormat(StringFormatFlags.NoWrap))
-            {
-                format.Alignment = StringAlignment.Near;
-                format.LineAlignment = StringAlignment.Center;
-                format.FormatFlags |= StringFormatFlags.NoClip;
-                using (SolidBrush brush = new SolidBrush(color))
-                {
-                    graphics.DrawString(text, font, brush, bounds, format);
-                }
-            }
+            TextRenderer.DrawText(graphics, text, font, bounds, color, LeftFlags);
         }
 
         private static void DrawCentered(Graphics graphics, string text, Font font, Rectangle bounds, Color color)
         {
-            using (StringFormat format = new StringFormat(StringFormatFlags.NoWrap))
-            {
-                format.Alignment = StringAlignment.Center;
-                format.LineAlignment = StringAlignment.Center;
-                format.FormatFlags |= StringFormatFlags.NoClip;
-                using (SolidBrush brush = new SolidBrush(color))
-                {
-                    graphics.DrawString(text, font, brush, bounds, format);
-                }
-            }
+            TextRenderer.DrawText(graphics, text, font, bounds, color, CenterFlags);
         }
 
         /// <summary>从「95%」里取出 0..100；读不到时按 0 处理，不画进度。</summary>
@@ -354,16 +326,8 @@ namespace DeviceBattery
             {
                 return Size.Empty;
             }
-            using (Bitmap scratch = new Bitmap(1, 1))
-            using (Graphics graphics = Graphics.FromImage(scratch))
-            {
-                graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                StringFormat format = StringFormat.GenericTypographic;
-                format.FormatFlags |= StringFormatFlags.MeasureTrailingSpaces;
-                SizeF measured = graphics.MeasureString(text, font, int.MaxValue, format);
-                format.Dispose();
-                return new Size((int)Math.Ceiling(measured.Width), (int)Math.Ceiling(measured.Height));
-            }
+            return TextRenderer.MeasureText(text, font, Size.Empty,
+                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
         }
 
         private static int Px(int design, float scale)

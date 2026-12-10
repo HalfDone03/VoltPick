@@ -29,8 +29,9 @@ internal static class TestHarness
     //   + 1（挂件无内容时托盘显示）
     //   + 6（设备休眠保留上次读数、标记陈旧、超窗口不显示、优先在线设备、
     //         在线不算陈旧、不支持读电量不复现）
-    //   + 2（从未读到过电量不显示、占位符时托盘显示）= 557。
-    private const int ExpectedChecks = 557;
+    //   + 2（从未读到过电量不显示、占位符时托盘显示）
+    //   + 4（底色回落浅色偏亮、深色偏暗、比较容差、能区分）= 561。
+    private const int ExpectedChecks = 561;
 
     private static int _passed;
     private static int _failed;
@@ -2338,6 +2339,17 @@ internal static class TestHarness
             "none");
         Check("占位符时托盘显示",
             TrayIconPolicy.ShowTrayIcon("aggregate", true, false, false), "shown");
+
+        // 底色采样：回落到主题色时必须是任务栏色而不是白/黑，
+        // 且浅色主题明显比深色主题亮。
+        Check("底色回落浅色偏亮", Theme.TaskbarPlate(true).GetBrightness() > 0.8f,
+            Theme.TaskbarPlate(true).GetBrightness().ToString("F2"));
+        Check("底色回落深色偏暗", Theme.TaskbarPlate(false).GetBrightness() < 0.2f,
+            Theme.TaskbarPlate(false).GetBrightness().ToString("F2"));
+        Check("底色比较容差", TaskbarBackdrop.IsClose(
+            Color.FromArgb(217, 221, 216), Color.FromArgb(218, 222, 217), 1), "close");
+        Check("底色比较能区分", !TaskbarBackdrop.IsClose(
+            Color.FromArgb(217, 221, 216), Color.FromArgb(32, 32, 32), 1), "differ");
     }
 
     /// <summary>

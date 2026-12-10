@@ -48,10 +48,10 @@ namespace DeviceBattery
         private int _fontPx = -1;
         private TaskbarWheelHook _wheel;
         // 分层窗口（逐像素 alpha）用于抗锯齿文字；提交失败时退回色键路径。
-        private bool _layered;
-        private Bitmap _composed;
         // 挂件当前是否有真实内容（不是那个空占位符）。托盘可见性跟着它走。
         private bool _hasContent;
+        // 从任务栏实际采样的底色，让挂件和任务栏视觉上连成一片。
+        private Color _backdrop = Color.Empty;
 
         public TaskbarWidget()
         {
@@ -68,19 +68,8 @@ namespace DeviceBattery
             _check.Interval = CheckMs;
             _check.Tick += delegate { Reposition(); };
             _light = Theme.IsSystemTaskbarDark() == false;
-            ApplySurface();
-        }
-
-        /// <summary>
-        /// 分层窗口能给文字抗锯齿；但万一某台机器不合成就会整块不可见，
-        /// 所以用色键作为兜底，两条路都能出图。
-        /// </summary>
-        private void ApplySurface()
-        {
-            _layered = true;
-            Color key = Color.FromArgb(1, 2, 3);
-            TransparencyKey = Color.Empty;
-            BackColor = key;
+            // 不透明底色：命中测试正常，文字还能吃到 GDI 的 ClearType。
+            BackColor = Theme.TaskbarPlate(_light);
         }
 
         protected override CreateParams CreateParams
@@ -88,12 +77,9 @@ namespace DeviceBattery
             get
             {
                 CreateParams cp = base.CreateParams;
+                // 不用 WS_EX_LAYERED：分层窗口按 alpha 做命中测试，
+                // 透明像素会把鼠标事件透传给任务栏，挂件点不到。
                 cp.ExStyle |= WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
-                if (_layered)
-                {
-                    // 逐像素 alpha 由 UpdateLayeredWindow 提交，文字才能抗锯齿。
-                    cp.ExStyle |= Native.WS_EX_LAYERED;
-                }
                 return cp;
             }
         }
@@ -257,70 +243,30 @@ namespace DeviceBattery
             _lastY = y;
             Native.SetWindowPos(Handle, HwndTopMost, x, y, _width, _height,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
+            RefreshBackdrop();
             if (_wheel != null && _wheel.Installed)
             {
                 _wheel.SetBounds(WidgetBounds());
             }
             if (needCompose)
             {
-                // 分层窗口自己提交像素；色键兜底路径才需要 Invalidate 走 OnPaint。
-                if (_layered && CommitLayered())
-                {
-                    return;
-                }
                 Invalidate();
             }
         }
 
-        /// <summary>
-        /// 离屏合成一张 32bpp 位图，再用 UpdateLayeredWindow 逐像素提交。
-        /// 返回 false 表示这台机器没合成成功，调用方回退到色键路径。
-        /// </summary>
-        private bool CommitLayered()
-        {
-            if (!_layered || _layout == null || _width <= 0 || _height <= 0)
-            {
-                return false;
-            }
-            try
-            {
-                if (_composed == null || _composed.Width != _width || _composed.Height != _height)
-                {
-                    DisposeComposed();
-                    _composed = new Bitmap(_width, _height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
-                }
-                using (Graphics graphics = Graphics.FromImage(_composed))
-                {
-                    // 分层窗口按 alpha 做命中测试：alpha=0 的像素会把鼠标事件直接透传给
-                    // 下面的任务栏，挂件就点不到了。铺一层 alpha=1 的底色既看不见，
-                    // 又能让整块区域都能接收左键/右键。
-                    graphics.Clear(Color.FromArgb(1, 0, 0, 0));
-                    TaskbarReferenceRenderer.Draw(graphics, _layout, _fonts);
-                }
-                if (Native.PushLayeredBitmap(Handle, _composed, _screenX, _screenY))
-                {
-                    return true;
-                }
-                Log.Warn("任务栏挂件分层合成失败，回退色键绘制");
-                _layered = false;
-                ApplySurface();
-                return false;
-            }
-            catch (Exception ex)
-            {
-                Log.Warn("任务栏挂件合成异常，回退色键绘制：" + ex.Message);
-                _layered = false;
-                ApplySurface();
-                return false;
-            }
-        }
 
-        private void DisposeComposed()
+        /// <summary>
+        /// 采样挂件正下方那块任务栏的底色。采样点在挂件左边一点（避开通知区图标），
+        /// 得到的中位色就是任务栏当前的背景色。
+        /// </summary>
+        private void RefreshBackdrop()
         {
-            if (_composed != null)
+            Color sampled = TaskbarBackdrop.Sample(_screenX, _screenY, _width, _height, _light);
+            if (_backdrop == Color.Empty || !TaskbarBackdrop.IsClose(_backdrop, sampled, 1))
             {
-                try { _composed.Dispose(); } catch (Exception) { }
-                _composed = null;
+                _backdrop = sampled;
+                try { BackColor = sampled; } catch (Exception) { }
+                Invalidate();
             }
         }
 
@@ -633,15 +579,9 @@ namespace DeviceBattery
             }
             try
             {
-                // 挂件平时是 WS_EX_NOACTIVATE，这种窗口收不到上下文菜单的鼠标输入，
-                // 所以弹出菜单期间临时切回可激活，菜单关闭后立刻恢复，避免长期抢焦点。
-                Native.WithActivatable(Handle, delegate
-                {
-                    menu.Show(Cursor.Position);
-                });
-                // 菜单关闭后重新提交一次像素：任务栏可能已重绘，
-                // 分层窗口内容要再推一遍，否则挂件会留一块空白。
-                menu.Closed += delegate { _renderKey = null; Render(); };
+                // 挂件是不透明的普通窗口，菜单直接弹就行，
+                // 不再需要临时改窗口样式（那个补丁会把 WS_EX_LAYERED 一起抹掉）。
+                menu.Show(Cursor.Position);
             }
             catch (Exception ex)
             {
@@ -665,14 +605,13 @@ namespace DeviceBattery
 
         protected override void OnPaint(PaintEventArgs e)
         {
-            // 分层模式由 UpdateLayeredWindow 提交像素，这里不再画，
-            // 否则 GDI 会把窗口背景刷成不透明色块。
-            if (_layered)
-            {
-                return;
-            }
-            base.OnPaint(e);
             if (_layout == null) return;
+            // 底色用采样到的任务栏真实颜色，视觉上和任务栏连成一片；
+            // 不透明背景让 TextRenderer 走 GDI ClearType，文字边缘平滑。
+            using (SolidBrush backdrop = new SolidBrush(_backdrop))
+            {
+                e.Graphics.FillRectangle(backdrop, ClientRectangle);
+            }
             TaskbarReferenceRenderer.Draw(e.Graphics, _layout, _fonts);
         }
 
@@ -683,7 +622,6 @@ namespace DeviceBattery
                 _check.Dispose();
                 DisposeWheel();
                 DisposeFonts();
-                DisposeComposed();
                 if (_card != null && !_card.IsDisposed) _card.Dispose();
             }
             base.Dispose(disposing);
