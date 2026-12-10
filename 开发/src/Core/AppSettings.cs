@@ -970,21 +970,13 @@ namespace DeviceBattery
             Current.CustomColorArgb = GetInt(root, "customColorArgb", unchecked((int)0xFF22C55E));
             Current.ShowVoltage = GetBool(root, "showVoltage", true);
             Current.TrayShowCategoryIcon = GetBool(root, "trayShowCategoryIcon", false);
-            // 一次性迁移：旧版本默认是"设备图形 + 电量"，用户已明确要求回到纯数字，
-            // 所以首次读到旧配置时强制改回 "digits"，之后尊重用户自己的选择。
-            // 旧版有两个重复开关：托盘的 trayIconLayout 和任务栏的 taskbarShowIcon。
-            // 现在只有 trayIconLayout 一个入口。迁移规则：
-            //   1) 配置里出现过 taskbarShowIcon（说明用户跑过双开关版本）→ 以任务栏的选择为准，
-            //      因为那是用户最近一次明确看到的显示效果；
-            //   2) 否则沿用原来的 iconLayoutMigrated 逻辑，默认纯数字。
+            // 显示样式只有一个入口：trayIconLayout（托盘和任务栏挂件共用）。
+            // 迁移只在从没写过这个键的旧配置上发生一次，默认纯数字；
+            // 之后永远以配置文件里的 trayIconLayout 为准，绝不用别的键去覆盖用户的选择。
+            // 旧版的 taskbarShowIcon（任务栏单独开关）直接忽略：它每次保存都会写进配置，
+            // 拿"键存在"当迁移条件会把用户已经选好的纯数字反复盖成图标模式。
             Current.IconLayoutMigrated = GetBool(root, "iconLayoutMigrated", false);
-            bool hasLegacyTaskbarIcon = root.ContainsKey("taskbarShowIcon");
-            if (hasLegacyTaskbarIcon)
-            {
-                Current.TrayIconLayout = ToBool(root["taskbarShowIcon"], true) ? "device" : "digits";
-                Current.IconLayoutMigrated = true;
-            }
-            else if (!Current.IconLayoutMigrated)
+            if (!Current.IconLayoutMigrated)
             {
                 Current.TrayIconLayout = "digits";
                 Current.IconLayoutMigrated = true;

@@ -232,14 +232,14 @@ namespace DeviceBattery
                 NoteFailure();
                 return;
             }
-            Native.RECT barRect;
-            bool parented = Native.GetWindowRect(Native.FindWindow("Shell_TrayWnd", null), out barRect);
             int screenX = trayRect.Left - _width - 10 + AppSettings.Current.TaskbarOffsetX;
             int screenY = trayRect.Top + (trayRect.Bottom - trayRect.Top - _height) / 2;
             _screenX = screenX;
             _screenY = screenY;
-            int x = parented ? screenX - barRect.Left : screenX;
-            int y = parented ? screenY - barRect.Top : screenY;
+            // 挂件是顶层窗口（分层窗口不能 SetParent 到任务栏），
+            // SetWindowPos 和 UpdateLayeredWindow 都吃屏幕坐标，不需要再减父窗口原点。
+            int x = screenX;
+            int y = screenY;
 
             if (!needCompose && x == _lastX && y == _lastY)
             {

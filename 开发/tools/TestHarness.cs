@@ -23,8 +23,9 @@ internal static class TestHarness
     //   + 1（滚轮消息号在 WM_APP 段）
     //   + 2（显示样式统一走 trayIconLayout：digits 不画图标、device 画图标）
     //   − 2（删掉重复的 taskbarShowIcon 往返/默认断言）
-    //   + 2（旧 taskbarShowIcon 迁移、迁移后尊重用户选择）= 541。
-    private const int ExpectedChecks = 541;
+    //   − 2（删掉基于 taskbarShowIcon 的覆盖式迁移断言）
+    //   + 4（旧键不覆盖 digits/device、重启后保留、旧配置默认纯数字）= 544。
+    private const int ExpectedChecks = 544;
 
     private static int _passed;
     private static int _failed;
@@ -2189,35 +2190,31 @@ internal static class TestHarness
         Check("滚轮消息号在 WM_APP 段", TaskbarWheelHook.WmWidgetWheel == 0x0400 + 30,
             "0x" + TaskbarWheelHook.WmWidgetWheel.ToString("X4"));
 
-        // 旧的双开关配置：taskbarShowIcon=false 应迁移成 trayIconLayout=digits。
-        string legacyDir = Path.Combine(Path.GetTempPath(),
-            "VoltPick.LegacyIcon." + Guid.NewGuid().ToString("N"));
-        string legacyPrevious = AppSettings.ConfigDirectoryOverride;
+        // 关键回归：旧键 taskbarShowIcon 每次保存都会写进配置，
+        // 绝不能拿它去覆盖用户已经选好的 trayIconLayout。
+        CheckLegacyIconKeyDoesNotOverride("digits", "true");
+        CheckLegacyIconKeyDoesNotOverride("device", "false");
+
+        // 从没写过 trayIconLayout 的旧配置：默认纯数字。
+        string freshDir = Path.Combine(Path.GetTempPath(),
+            "VoltPick.FreshIcon." + Guid.NewGuid().ToString("N"));
+        string freshPrevious = AppSettings.ConfigDirectoryOverride;
         try
         {
-            Directory.CreateDirectory(legacyDir);
-            File.WriteAllText(Path.Combine(legacyDir, "settings.json"),
-                "{\"taskbarShowIcon\":false,\"iconLayoutMigrated\":true}", new UTF8Encoding(false));
-            AppSettings.ConfigDirectoryOverride = legacyDir;
+            Directory.CreateDirectory(freshDir);
+            File.WriteAllText(Path.Combine(freshDir, "settings.json"), "{}", new UTF8Encoding(false));
+            AppSettings.ConfigDirectoryOverride = freshDir;
             AppSettings.Current = new SettingsData();
             AppSettings.Load();
-            Check("旧任务栏开关迁移为纯数字",
+            Check("旧配置默认纯数字",
                 AppSettings.NormalizeIconLayout(AppSettings.Current.TrayIconLayout) == "digits",
-                AppSettings.Current.TrayIconLayout);
-
-            AppSettings.Current.TrayIconLayout = "device";
-            AppSettings.Save();
-            AppSettings.Current = new SettingsData();
-            AppSettings.Load();
-            Check("迁移后尊重用户选择",
-                AppSettings.NormalizeIconLayout(AppSettings.Current.TrayIconLayout) == "device",
                 AppSettings.Current.TrayIconLayout);
         }
         finally
         {
-            AppSettings.ConfigDirectoryOverride = legacyPrevious;
+            AppSettings.ConfigDirectoryOverride = freshPrevious;
             AppSettings.Current = new SettingsData();
-            try { Directory.Delete(legacyDir, true); } catch (Exception) { }
+            try { Directory.Delete(freshDir, true); } catch (Exception) { }
         }
 
         string directory = Path.Combine(Path.GetTempPath(),
@@ -2246,6 +2243,44 @@ internal static class TestHarness
             AppSettings.ConfigDirectoryOverride = previous;
             AppSettings.Current = new SettingsData();
             try { Directory.Delete(directory, true); } catch (Exception) { }
+        }
+    }
+
+    /// <summary>
+    /// 旧键 taskbarShowIcon 存在时不能覆盖 trayIconLayout。
+    /// 它每次保存都会写进配置，拿"键存在"当迁移条件会把用户选的纯数字反复盖成图标模式。
+    /// </summary>
+    private static void CheckLegacyIconKeyDoesNotOverride(string layout, string legacyValue)
+    {
+        string dir = Path.Combine(Path.GetTempPath(),
+            "VoltPick.LegacyIcon." + Guid.NewGuid().ToString("N"));
+        string previous = AppSettings.ConfigDirectoryOverride;
+        try
+        {
+            Directory.CreateDirectory(dir);
+            File.WriteAllText(Path.Combine(dir, "settings.json"),
+                "{\"trayIconLayout\":\"" + layout + "\",\"iconLayoutMigrated\":true," +
+                "\"taskbarShowIcon\":" + legacyValue + "}", new UTF8Encoding(false));
+            AppSettings.ConfigDirectoryOverride = dir;
+            AppSettings.Current = new SettingsData();
+            AppSettings.Load();
+            Check("旧键不覆盖 " + layout + "/" + legacyValue,
+                AppSettings.NormalizeIconLayout(AppSettings.Current.TrayIconLayout) == layout,
+                AppSettings.Current.TrayIconLayout);
+
+            // 再存一次再读，确认迁移只发生一次、选择被保留。
+            AppSettings.Save();
+            AppSettings.Current = new SettingsData();
+            AppSettings.Load();
+            Check("重启后保留 " + layout,
+                AppSettings.NormalizeIconLayout(AppSettings.Current.TrayIconLayout) == layout,
+                AppSettings.Current.TrayIconLayout);
+        }
+        finally
+        {
+            AppSettings.ConfigDirectoryOverride = previous;
+            AppSettings.Current = new SettingsData();
+            try { Directory.Delete(dir, true); } catch (Exception) { }
         }
     }
 
