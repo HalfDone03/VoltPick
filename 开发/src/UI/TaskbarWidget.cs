@@ -422,10 +422,12 @@ namespace DeviceBattery
             _hasContent = items.Count > 0;
             if (items.Count == 0)
             {
+                // 一台都读不到时，别只画一个带 × 的空电池：至少把设备类别画出来，
+                // 让用户知道「程序认到了这台鼠标，只是这次没读到电量」。
                 TaskbarStripItem empty = new TaskbarStripItem();
                 empty.Key = "";
-                empty.Glyph = "\uE996";
-                empty.PercentText = "";
+                empty.Glyph = PlaceholderGlyph();
+                empty.PercentText = "\u2014";
                 empty.Placeholder = true;
                 items.Add(empty);
             }
@@ -461,6 +463,23 @@ namespace DeviceBattery
             if (found < 0) found = 0;
             _currentIndex = found;
             _currentKey = items[found].Key;
+        }
+
+        /// <summary>占位符图标：优先用快照里第一台设备的类别，实在没有才用通用电池。</summary>
+        private string PlaceholderGlyph()
+        {
+            if (_snapshot != null)
+            {
+                for (int i = 0; i < _snapshot.Devices.Count; i++)
+                {
+                    DeviceState device = _snapshot.Devices[i];
+                    if (device != null && device.BatterySupported)
+                    {
+                        return GlyphFor(device);
+                    }
+                }
+            }
+            return "\uE996";
         }
 
         private static string GlyphFor(DeviceState device)

@@ -28,8 +28,9 @@ internal static class TestHarness
     //   + 4（托盘可见性：挂件显示时隐藏、失败时显示、关闭时显示、分开显示不受影响）
     //   + 1（挂件无内容时托盘显示）
     //   + 6（设备休眠保留上次读数、标记陈旧、超窗口不显示、优先在线设备、
-    //         在线不算陈旧、不支持读电量不复现）= 555。
-    private const int ExpectedChecks = 555;
+    //         在线不算陈旧、不支持读电量不复现）
+    //   + 2（从未读到过电量不显示、占位符时托盘显示）= 557。
+    private const int ExpectedChecks = 557;
 
     private static int _passed;
     private static int _failed;
@@ -2323,6 +2324,20 @@ internal static class TestHarness
         List<DeviceState> none = TaskbarItemFallback.Select(
             new List<DeviceState> { unsupported }, now, 30);
         Check("不支持读电量的设备不复现", none.Count == 0, none.Count.ToString());
+
+        // 从没读到过电量（本次启动就休眠）：兜底也救不了，此时挂件是占位符，
+        // 托盘图标必须显示，否则用户完全看不到任何电量信息。
+        DeviceState neverRead = new DeviceState();
+        neverRead.Id = "atk:5-1.37";
+        neverRead.Connected = true;
+        neverRead.BatterySupported = true;
+        neverRead.Status = DeviceStatus.Sleeping;
+        neverRead.LastSeen = DateTime.MinValue;
+        Check("从未读到过电量不显示",
+            TaskbarItemFallback.Select(new List<DeviceState> { neverRead }, now, 30).Count == 0,
+            "none");
+        Check("占位符时托盘显示",
+            TrayIconPolicy.ShowTrayIcon("aggregate", true, false, false), "shown");
     }
 
     /// <summary>
