@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Text;
 using System.Windows.Forms;
 
 namespace DeviceBattery
@@ -237,29 +239,47 @@ namespace DeviceBattery
             layout.Boxes.Add(box);
         }
 
+        /// <summary>
+        /// 在离屏 32bpp 位图上绘制。文字走 GDI+ 的 AntiAliasGridFit：
+        /// 色键窗口只能画二值硬边，逐像素 alpha 才能得到平滑边缘。
+        /// </summary>
         internal static void Draw(Graphics graphics, TaskbarStripLayout layout, TaskbarFonts fonts)
         {
             if (graphics == null || layout == null || fonts == null)
             {
                 return;
             }
+            TextRenderingHint previousHint = graphics.TextRenderingHint;
+            SmoothingMode previousSmoothing = graphics.SmoothingMode;
+            graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+            graphics.SmoothingMode = SmoothingMode.AntiAlias;
+            try
+            {
+                DrawCore(graphics, layout, fonts);
+            }
+            finally
+            {
+                graphics.TextRenderingHint = previousHint;
+                graphics.SmoothingMode = previousSmoothing;
+            }
+        }
+
+        private static void DrawCore(Graphics graphics, TaskbarStripLayout layout, TaskbarFonts fonts)
+        {
             for (int i = 0; i < layout.Boxes.Count; i++)
             {
                 TaskbarStripBox box = layout.Boxes[i];
                 if (!string.IsNullOrEmpty(box.Glyph))
                 {
-                    TextRenderer.DrawText(graphics, box.Glyph, fonts.Icon, box.IconRect,
-                        box.GlyphColor, CenterFlags);
+                    DrawCentered(graphics, box.Glyph, fonts.Icon, box.IconRect, box.GlyphColor);
                 }
                 if (!string.IsNullOrEmpty(box.Text))
                 {
-                    TextRenderer.DrawText(graphics, box.Text, fonts.Text, box.TextRect,
-                        box.TextColor, LeftFlags);
+                    DrawLeft(graphics, box.Text, fonts.Text, box.TextRect, box.TextColor);
                 }
                 if (!string.IsNullOrEmpty(box.Bolt))
                 {
-                    TextRenderer.DrawText(graphics, box.Bolt, fonts.Bolt, box.BoltRect,
-                        box.BoltColor, CenterFlags);
+                    DrawCentered(graphics, box.Bolt, fonts.Bolt, box.BoltRect, box.BoltColor);
                 }
                 if (box.ShowBar)
                 {
@@ -277,6 +297,34 @@ namespace DeviceBattery
                                 box.BarRect.Top, fillWidth, box.BarRect.Height));
                         }
                     }
+                }
+            }
+        }
+
+        private static void DrawLeft(Graphics graphics, string text, Font font, Rectangle bounds, Color color)
+        {
+            using (StringFormat format = new StringFormat(StringFormatFlags.NoWrap))
+            {
+                format.Alignment = StringAlignment.Near;
+                format.LineAlignment = StringAlignment.Center;
+                format.FormatFlags |= StringFormatFlags.NoClip;
+                using (SolidBrush brush = new SolidBrush(color))
+                {
+                    graphics.DrawString(text, font, brush, bounds, format);
+                }
+            }
+        }
+
+        private static void DrawCentered(Graphics graphics, string text, Font font, Rectangle bounds, Color color)
+        {
+            using (StringFormat format = new StringFormat(StringFormatFlags.NoWrap))
+            {
+                format.Alignment = StringAlignment.Center;
+                format.LineAlignment = StringAlignment.Center;
+                format.FormatFlags |= StringFormatFlags.NoClip;
+                using (SolidBrush brush = new SolidBrush(color))
+                {
+                    graphics.DrawString(text, font, brush, bounds, format);
                 }
             }
         }
@@ -306,8 +354,16 @@ namespace DeviceBattery
             {
                 return Size.Empty;
             }
-            return TextRenderer.MeasureText(text, font, Size.Empty,
-                TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+            using (Bitmap scratch = new Bitmap(1, 1))
+            using (Graphics graphics = Graphics.FromImage(scratch))
+            {
+                graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
+                StringFormat format = StringFormat.GenericTypographic;
+                format.FormatFlags |= StringFormatFlags.MeasureTrailingSpaces;
+                SizeF measured = graphics.MeasureString(text, font, int.MaxValue, format);
+                format.Dispose();
+                return new Size((int)Math.Ceiling(measured.Width), (int)Math.Ceiling(measured.Height));
+            }
         }
 
         private static int Px(int design, float scale)

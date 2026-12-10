@@ -62,8 +62,6 @@ namespace DeviceBattery
         public bool TaskbarWidgetDefaultMigrated = true;
         public bool TaskbarSingleDevice = true;
         public bool TaskbarBrandColors = false;
-        // 任务栏挂件显示内容：true = 设备图标 + 电量（默认）；false = 仅电量数字。
-        public bool TaskbarShowIcon = true;
         public int TaskbarOffsetX = 0;
         // 只回报电压的设备（ZOWIE）默认按「读不到」处理；用户显式开启后才按标定档位换算。
         public bool AllowVoltageEstimate = false;
@@ -974,8 +972,19 @@ namespace DeviceBattery
             Current.TrayShowCategoryIcon = GetBool(root, "trayShowCategoryIcon", false);
             // 一次性迁移：旧版本默认是"设备图形 + 电量"，用户已明确要求回到纯数字，
             // 所以首次读到旧配置时强制改回 "digits"，之后尊重用户自己的选择。
+            // 旧版有两个重复开关：托盘的 trayIconLayout 和任务栏的 taskbarShowIcon。
+            // 现在只有 trayIconLayout 一个入口。迁移规则：
+            //   1) 配置里出现过 taskbarShowIcon（说明用户跑过双开关版本）→ 以任务栏的选择为准，
+            //      因为那是用户最近一次明确看到的显示效果；
+            //   2) 否则沿用原来的 iconLayoutMigrated 逻辑，默认纯数字。
             Current.IconLayoutMigrated = GetBool(root, "iconLayoutMigrated", false);
-            if (!Current.IconLayoutMigrated)
+            bool hasLegacyTaskbarIcon = root.ContainsKey("taskbarShowIcon");
+            if (hasLegacyTaskbarIcon)
+            {
+                Current.TrayIconLayout = ToBool(root["taskbarShowIcon"], true) ? "device" : "digits";
+                Current.IconLayoutMigrated = true;
+            }
+            else if (!Current.IconLayoutMigrated)
             {
                 Current.TrayIconLayout = "digits";
                 Current.IconLayoutMigrated = true;
@@ -998,7 +1007,6 @@ namespace DeviceBattery
             }
             Current.TaskbarSingleDevice = GetBool(root, "taskbarSingleDevice", true);
             Current.TaskbarBrandColors = GetBool(root, "taskbarBrandColors", false);
-            Current.TaskbarShowIcon = GetBool(root, "taskbarShowIcon", true);
             Current.TaskbarOffsetX = GetInt(root, "taskbarOffsetX", 0);
             Current.AllowVoltageEstimate = GetBool(root, "allowVoltageEstimate", false);
             Current.PanelPositionSaved = GetBool(root, "panelPositionSaved", false);
@@ -1149,7 +1157,6 @@ namespace DeviceBattery
             root["taskbarWidgetDefaultMigrated"] = Current.TaskbarWidgetDefaultMigrated;
             root["taskbarSingleDevice"] = Current.TaskbarSingleDevice;
             root["taskbarBrandColors"] = Current.TaskbarBrandColors;
-            root["taskbarShowIcon"] = Current.TaskbarShowIcon;
             root["taskbarOffsetX"] = Current.TaskbarOffsetX;
             root["allowVoltageEstimate"] = Current.AllowVoltageEstimate;
             root["panelPositionSaved"] = Current.PanelPositionSaved;

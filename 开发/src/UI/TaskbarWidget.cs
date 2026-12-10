@@ -16,6 +16,7 @@ namespace DeviceBattery
     {
         private const int WS_EX_NOACTIVATE = 0x08000000;
         private const int WS_EX_TOOLWINDOW = 0x00000080;
+        private static readonly IntPtr HwndTopMost = new IntPtr(-1);
         private const uint SWP_NOACTIVATE = 0x0010;
         private const uint SWP_SHOWWINDOW = 0x0040;
         private const int CheckMs = 1000;
@@ -46,6 +47,9 @@ namespace DeviceBattery
         private TaskbarFonts _fonts = new TaskbarFonts();
         private int _fontPx = -1;
         private TaskbarWheelHook _wheel;
+        // 分层窗口（逐像素 alpha）用于抗锯齿文字；提交失败时退回色键路径。
+        private bool _layered;
+        private Bitmap _composed;
 
         public TaskbarWidget()
         {
@@ -53,7 +57,7 @@ namespace DeviceBattery
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
             StartPosition = FormStartPosition.Manual;
-            TopMost = false;
+            TopMost = true;
             AutoScaleMode = AutoScaleMode.None;
             DoubleBuffered = true;
             _width = UiScale.Px(this, 96);
@@ -62,8 +66,19 @@ namespace DeviceBattery
             _check.Interval = CheckMs;
             _check.Tick += delegate { Reposition(); };
             _light = Theme.IsSystemTaskbarDark() == false;
-            TransparencyKey = Color.FromArgb(1, 2, 3);
-            BackColor = TransparencyKey;
+            ApplySurface();
+        }
+
+        /// <summary>
+        /// 分层窗口能给文字抗锯齿；但万一某台机器不合成就会整块不可见，
+        /// 所以用色键作为兜底，两条路都能出图。
+        /// </summary>
+        private void ApplySurface()
+        {
+            _layered = true;
+            Color key = Color.FromArgb(1, 2, 3);
+            TransparencyKey = Color.Empty;
+            BackColor = key;
         }
 
         protected override CreateParams CreateParams
@@ -71,8 +86,12 @@ namespace DeviceBattery
             get
             {
                 CreateParams cp = base.CreateParams;
-                // 走 TransparencyKey 自绘路径；不要再加 WS_EX_LAYERED，否则会和色键冲突。
                 cp.ExStyle |= WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW;
+                if (_layered)
+                {
+                    // 逐像素 alpha 由 UpdateLayeredWindow 提交，文字才能抗锯齿。
+                    cp.ExStyle |= Native.WS_EX_LAYERED;
+                }
                 return cp;
             }
         }
@@ -92,11 +111,8 @@ namespace DeviceBattery
             _lastY = int.MinValue;
             ReadSettings();
             RefreshItems();
-            IntPtr taskbar = Native.FindWindow("Shell_TrayWnd", null);
-            if (taskbar != IntPtr.Zero)
-            {
-                Native.SetParent(Handle, taskbar);
-            }
+            // 分层窗口必须是顶层窗口：SetParent 到 Shell_TrayWnd 后
+            // UpdateLayeredWindow 的屏幕坐标会被父窗口再偏移一次，像素也合成不出来。
             Show();
             Reposition();
             _check.Start();
@@ -148,7 +164,10 @@ namespace DeviceBattery
         {
             _single = AppSettings.Current.TaskbarSingleDevice;
             _brandColors = AppSettings.Current.TaskbarBrandColors;
-            _showIcon = AppSettings.Current.TaskbarShowIcon;
+            // 和托盘共用同一个「显示样式」设置，不再单独维护一个开关。
+            _showIcon = !string.Equals(
+                AppSettings.NormalizeIconLayout(AppSettings.Current.TrayIconLayout),
+                "digits", StringComparison.Ordinal);
         }
 
         /// <summary>Explorer 重启会广播 TaskbarCreated，收到后立刻重定位。</summary>
@@ -228,7 +247,7 @@ namespace DeviceBattery
             }
             _lastX = x;
             _lastY = y;
-            Native.SetWindowPos(Handle, Native.HwndTop, x, y, _width, _height,
+            Native.SetWindowPos(Handle, HwndTopMost, x, y, _width, _height,
                 SWP_NOACTIVATE | SWP_SHOWWINDOW);
             if (_wheel != null && _wheel.Installed)
             {
@@ -236,7 +255,61 @@ namespace DeviceBattery
             }
             if (needCompose)
             {
+                // 分层窗口自己提交像素；色键兜底路径才需要 Invalidate 走 OnPaint。
+                if (_layered && CommitLayered())
+                {
+                    return;
+                }
                 Invalidate();
+            }
+        }
+
+        /// <summary>
+        /// 离屏合成一张 32bpp 位图，再用 UpdateLayeredWindow 逐像素提交。
+        /// 返回 false 表示这台机器没合成成功，调用方回退到色键路径。
+        /// </summary>
+        private bool CommitLayered()
+        {
+            if (!_layered || _layout == null || _width <= 0 || _height <= 0)
+            {
+                return false;
+            }
+            try
+            {
+                if (_composed == null || _composed.Width != _width || _composed.Height != _height)
+                {
+                    DisposeComposed();
+                    _composed = new Bitmap(_width, _height, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+                }
+                using (Graphics graphics = Graphics.FromImage(_composed))
+                {
+                    graphics.Clear(Color.Transparent);
+                    TaskbarReferenceRenderer.Draw(graphics, _layout, _fonts);
+                }
+                if (Native.PushLayeredBitmap(Handle, _composed, _screenX, _screenY))
+                {
+                    return true;
+                }
+                Log.Warn("任务栏挂件分层合成失败，回退色键绘制");
+                _layered = false;
+                ApplySurface();
+                return false;
+            }
+            catch (Exception ex)
+            {
+                Log.Warn("任务栏挂件合成异常，回退色键绘制：" + ex.Message);
+                _layered = false;
+                ApplySurface();
+                return false;
+            }
+        }
+
+        private void DisposeComposed()
+        {
+            if (_composed != null)
+            {
+                try { _composed.Dispose(); } catch (Exception) { }
+                _composed = null;
             }
         }
 
@@ -521,6 +594,12 @@ namespace DeviceBattery
 
         protected override void OnPaint(PaintEventArgs e)
         {
+            // 分层模式由 UpdateLayeredWindow 提交像素，这里不再画，
+            // 否则 GDI 会把窗口背景刷成不透明色块。
+            if (_layered)
+            {
+                return;
+            }
             base.OnPaint(e);
             if (_layout == null) return;
             TaskbarReferenceRenderer.Draw(e.Graphics, _layout, _fonts);
@@ -533,6 +612,7 @@ namespace DeviceBattery
                 _check.Dispose();
                 DisposeWheel();
                 DisposeFonts();
+                DisposeComposed();
                 if (_card != null && !_card.IsDisposed) _card.Dispose();
             }
             base.Dispose(disposing);

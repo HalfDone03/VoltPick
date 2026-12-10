@@ -20,8 +20,11 @@ internal static class TestHarness
     //   + 16（任务栏挂件移植：品牌/标签/布局/循环/迁移）
     //   + 1（单设备/品牌色设置往返）
     //   + 7（任务栏排版重做：图标列/纯数字模式/分列/高 DPI/显示内容往返）
-    //   + 1（滚轮消息号在 WM_APP 段）= 539。
-    private const int ExpectedChecks = 539;
+    //   + 1（滚轮消息号在 WM_APP 段）
+    //   + 2（显示样式统一走 trayIconLayout：digits 不画图标、device 画图标）
+    //   − 2（删掉重复的 taskbarShowIcon 往返/默认断言）
+    //   + 2（旧 taskbarShowIcon 迁移、迁移后尊重用户选择）= 541。
+    private const int ExpectedChecks = 541;
 
     private static int _passed;
     private static int _failed;
@@ -2054,7 +2057,6 @@ internal static class TestHarness
             AppSettings.Current.TaskbarWidgetEnabled = true;
             AppSettings.Current.TaskbarSingleDevice = false;
             AppSettings.Current.TaskbarBrandColors = true;
-            AppSettings.Current.TaskbarShowIcon = false;
             AppSettings.Current.TaskbarOffsetX = -42;
             AppSettings.Current.AllowVoltageEstimate = true;
             AppSettings.Save();
@@ -2063,7 +2065,6 @@ internal static class TestHarness
             Check("小组件开关往返", AppSettings.Current.TaskbarWidgetEnabled, "enabled");
             Check("单设备/品牌色往返", !AppSettings.Current.TaskbarSingleDevice &&
                 AppSettings.Current.TaskbarBrandColors, "single/brand");
-            Check("显示内容往返", !AppSettings.Current.TaskbarShowIcon, "digits");
             Check("小组件偏移往返", AppSettings.Current.TaskbarOffsetX == -42,
                 AppSettings.Current.TaskbarOffsetX.ToString());
             Check("电压估算开关往返", AppSettings.Current.AllowVoltageEstimate, "enabled");
@@ -2173,19 +2174,51 @@ internal static class TestHarness
             Check("充电设备带闪电", !string.IsNullOrEmpty(all.Boxes[1].Bolt), "bolt");
             Check("高 DPI 高度放大", TaskbarReferenceRenderer.HeightFor(1.5f) > TaskbarReferenceRenderer.HeightFor(1f),
                 TaskbarReferenceRenderer.HeightFor(1f) + "/" + TaskbarReferenceRenderer.HeightFor(1.5f));
+            // 显示样式只有 trayIconLayout 一个入口，托盘和任务栏共用。
+            Check("显示样式 digits 不画图标", noIcon.Boxes[0].Glyph == null, "digits");
+            Check("显示样式 device 画图标", one.Boxes[0].Glyph != null, "device");
         }
         finally
         {
             fonts.Dispose();
         }
 
-        Check("任务栏显示内容默认带图标", new SettingsData().TaskbarShowIcon, "icon");
-
         Check("滚轮循环", TaskbarCycle.Next(1, 3, -1) == 0 &&
             TaskbarCycle.Next(1, 3, 1) == 2 && TaskbarCycle.Next(0, 3, -1) == 2,
             "cycle");
         Check("滚轮消息号在 WM_APP 段", TaskbarWheelHook.WmWidgetWheel == 0x0400 + 30,
             "0x" + TaskbarWheelHook.WmWidgetWheel.ToString("X4"));
+
+        // 旧的双开关配置：taskbarShowIcon=false 应迁移成 trayIconLayout=digits。
+        string legacyDir = Path.Combine(Path.GetTempPath(),
+            "VoltPick.LegacyIcon." + Guid.NewGuid().ToString("N"));
+        string legacyPrevious = AppSettings.ConfigDirectoryOverride;
+        try
+        {
+            Directory.CreateDirectory(legacyDir);
+            File.WriteAllText(Path.Combine(legacyDir, "settings.json"),
+                "{\"taskbarShowIcon\":false,\"iconLayoutMigrated\":true}", new UTF8Encoding(false));
+            AppSettings.ConfigDirectoryOverride = legacyDir;
+            AppSettings.Current = new SettingsData();
+            AppSettings.Load();
+            Check("旧任务栏开关迁移为纯数字",
+                AppSettings.NormalizeIconLayout(AppSettings.Current.TrayIconLayout) == "digits",
+                AppSettings.Current.TrayIconLayout);
+
+            AppSettings.Current.TrayIconLayout = "device";
+            AppSettings.Save();
+            AppSettings.Current = new SettingsData();
+            AppSettings.Load();
+            Check("迁移后尊重用户选择",
+                AppSettings.NormalizeIconLayout(AppSettings.Current.TrayIconLayout) == "device",
+                AppSettings.Current.TrayIconLayout);
+        }
+        finally
+        {
+            AppSettings.ConfigDirectoryOverride = legacyPrevious;
+            AppSettings.Current = new SettingsData();
+            try { Directory.Delete(legacyDir, true); } catch (Exception) { }
+        }
 
         string directory = Path.Combine(Path.GetTempPath(),
             "VoltPick.TaskbarMigrate." + Guid.NewGuid().ToString("N"));

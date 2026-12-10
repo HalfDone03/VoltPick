@@ -73,7 +73,6 @@ namespace DeviceBattery
         private CheckBox _taskbarWidget;
         private CheckBox _taskbarSingle;
         private CheckBox _taskbarBrand;
-        private CheckBox _taskbarShowIcon;
         private NumericUpDown _taskbarOffset;
         private CheckBox _allowVoltageEstimate;
 

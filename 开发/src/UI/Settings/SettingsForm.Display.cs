@@ -67,7 +67,7 @@ namespace DeviceBattery
             _colorButton.Click += delegate { PickColor(); };
             tray.AddRow(NewLabel("显示内容", 96), _displayMode);
             tray.AddRow(NewLabel("图标设备", 96), _iconDevice);
-            tray.AddRow(NewLabel("图标内容", 96), _iconLayout);
+            tray.AddRow(NewLabel("显示样式", 96), _iconLayout);
             tray.AddRow(NewLabel("数字大小", 96), _digitSize);
             tray.AddRow(NewLabel("图标样式", 96), _iconStyle);
             tray.AddRow(NewLabel("数字字体", 96), _iconFont);
@@ -85,7 +85,6 @@ namespace DeviceBattery
 
             SettingsSection widget = new SettingsSection("任务栏");
             _taskbarWidget = NewCheck("在任务栏时钟旁显示电量（失败自动回退托盘）");
-            _taskbarShowIcon = NewCheck("显示设备类型图标（关闭后只显示百分比）");
             _taskbarSingle = NewCheck("一次只显示一个设备（悬停滚轮切换）");
             _taskbarBrand = NewCheck("使用品牌色（罗技蓝、雷蛇绿等）");
             _taskbarOffset = new NumericUpDown();
@@ -95,7 +94,6 @@ namespace DeviceBattery
             _taskbarOffset.BackColor = Theme.Input;
             _taskbarOffset.ForeColor = Theme.Text;
             widget.AddRow(_taskbarWidget);
-            widget.AddRow(_taskbarShowIcon);
             widget.AddRow(_taskbarSingle);
             widget.AddRow(_taskbarBrand);
             widget.AddRow(NewLabel("距通知区偏移(px)", 120), _taskbarOffset);
