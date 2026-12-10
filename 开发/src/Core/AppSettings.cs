@@ -48,7 +48,6 @@ namespace DeviceBattery
         public bool ShowVoltage = true;
         // 托盘电量数字旁显示设备类别图标（鼠标/键盘/耳机/手柄）。
         // 已废弃：由 TrayIconLayout 取代。保留字段只为兼容旧配置文件，不再参与渲染。
-        public bool TrayShowCategoryIcon = false;
         // 托盘图标内容："digits" = 只有电量数字（默认）；"device" = 设备图形 + 电量。
         public string TrayIconLayout = "digits";
         // 一次性迁移标记：旧版本默认是 "device"，升级后强制回到 "digits"。
@@ -969,7 +968,6 @@ namespace DeviceBattery
             Current.AutoColor = GetBool(root, "autoColor", true);
             Current.CustomColorArgb = GetInt(root, "customColorArgb", unchecked((int)0xFF22C55E));
             Current.ShowVoltage = GetBool(root, "showVoltage", true);
-            Current.TrayShowCategoryIcon = GetBool(root, "trayShowCategoryIcon", false);
             // 显示样式只有一个入口：trayIconLayout（托盘和任务栏挂件共用）。
             // 迁移只在从没写过这个键的旧配置上发生一次，默认纯数字；
             // 之后永远以配置文件里的 trayIconLayout 为准，绝不用别的键去覆盖用户的选择。
@@ -1138,7 +1136,6 @@ namespace DeviceBattery
             root["autoColor"] = Current.AutoColor;
             root["customColorArgb"] = Current.CustomColorArgb;
             root["showVoltage"] = Current.ShowVoltage;
-            root["trayShowCategoryIcon"] = Current.TrayShowCategoryIcon;
             root["trayIconLayout"] = NormalizeIconLayout(Current.TrayIconLayout);
             root["iconLayoutMigrated"] = Current.IconLayoutMigrated;
             root["historyEnabled"] = Current.HistoryEnabled;
