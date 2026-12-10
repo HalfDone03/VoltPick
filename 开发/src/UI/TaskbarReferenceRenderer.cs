@@ -26,7 +26,7 @@ namespace DeviceBattery
 
     /// <summary>
     /// 一个设备槽位的排版结果。图标占一列，百分比整段占一个等宽列并左对齐：
-    /// 这样 70% 紧贴图标、5% 和 100% 又不会让整条挂件改宽度。
+    /// 这样 70 紧贴图标、5 和 100 又不会让整条挂件改宽度。
     /// </summary>
     internal sealed class TaskbarStripBox
     {
@@ -91,7 +91,7 @@ namespace DeviceBattery
 
     /// <summary>
     /// 任务栏挂件的排版与绘制。每个设备固定占「图标 + 百分比 + 充电标记」三段，
-    /// 百分比按最宽的「100%」量宽并左对齐，所以电量变化或滚轮换设备时整条宽度不跳。
+    /// 百分比按最宽的「100」量宽并左对齐，所以电量变化或滚轮换设备时整条宽度不跳。
     /// showIcon=false 时去掉图标段，只显示百分比，间距单独收紧。
     /// 绘制走 GDI 文本（TransparencyKey 路径），不依赖逐像素 alpha。
     /// </summary>
@@ -126,10 +126,10 @@ namespace DeviceBattery
             return height;
         }
 
-        /// <summary>百分比列宽度：按「100%」量一次，保证所有读数等宽。</summary>
+        /// <summary>百分比列宽度：按「100」量一次，保证所有读数等宽。</summary>
         internal static int TextCell(TaskbarFonts fonts, float scale)
         {
-            int width = Measure("100%", fonts.Text).Width;
+            int width = Measure("100", fonts.Text).Width;
             int minimum = Px(28, scale);
             return Math.Max(minimum, width);
         }
@@ -308,8 +308,13 @@ namespace DeviceBattery
             {
                 return 0;
             }
-            int end = text.IndexOf('%');
-            string digits = end < 0 ? text : text.Substring(0, end);
+            // 兼容带与不带百分号的两种写法："70" 和 "70%" 都算 70。
+            string digits = text.Trim();
+            int end = digits.IndexOf('%');
+            if (end >= 0)
+            {
+                digits = digits.Substring(0, end);
+            }
             int percent;
             if (!int.TryParse(digits, out percent))
             {

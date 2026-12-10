@@ -30,8 +30,9 @@ internal static class TestHarness
     //   + 6（设备休眠保留上次读数、标记陈旧、超窗口不显示、优先在线设备、
     //         在线不算陈旧、不支持读电量不复现）
     //   + 2（从未读到过电量不显示、占位符时托盘显示）
-    //   + 4（底色回落浅色偏亮、深色偏暗、比较容差、能区分）= 561。
-    private const int ExpectedChecks = 561;
+    //   + 4（底色回落浅色偏亮、深色偏暗、比较容差、能区分）
+    //   + 3（进度解析无/带百分号、越界夹紧）= 564。
+    private const int ExpectedChecks = 564;
 
     private static int _passed;
     private static int _failed;
@@ -2150,8 +2151,8 @@ internal static class TestHarness
             fonts.Text = new Font("Segoe UI", 13f, FontStyle.Regular, GraphicsUnit.Pixel);
             fonts.Bolt = new Font("Segoe Fluent Icons", 11f, FontStyle.Regular, GraphicsUnit.Pixel);
 
-            TaskbarStripItem low = NewTaskbarItem("\uE962", "70%", 70, true, false);
-            TaskbarStripItem full = NewTaskbarItem("\uE962", "100%", 100, false, false);
+            TaskbarStripItem low = NewTaskbarItem("\uE962", "70", 70, true, false);
+            TaskbarStripItem full = NewTaskbarItem("\uE962", "100", 100, false, false);
             TaskbarStripLayout one = TaskbarReferenceRenderer.Build(
                 new List<TaskbarStripItem> { low }, 0, true, false, false, true, 1f, 100, fonts);
             TaskbarStripLayout two = TaskbarReferenceRenderer.Build(
@@ -2171,9 +2172,9 @@ internal static class TestHarness
             Check("纯数字模式不显示图标", noIcon.Boxes[0].Glyph == null && noIcon.Boxes[0].IconRect.Width == 0,
                 noIcon.Boxes[0].IconRect.Width.ToString());
             Check("纯数字模式更窄", noIcon.Width < one.Width, noIcon.Width + "/" + one.Width);
-            Check("纯数字模式保留百分比", noIcon.Boxes[0].Text == "70%", noIcon.Boxes[0].Text);
+            Check("纯数字模式保留数字", noIcon.Boxes[0].Text == "70", noIcon.Boxes[0].Text);
 
-            TaskbarStripItem charging = NewTaskbarItem("\uE7F6", "45%", 45, false, true);
+            TaskbarStripItem charging = NewTaskbarItem("\uE7F6", "45", 45, false, true);
             TaskbarStripLayout all = TaskbarReferenceRenderer.Build(
                 new List<TaskbarStripItem> { low, charging }, 0, false, false, false, true, 1f, 100, fonts);
             Check("多设备并排", all.Boxes.Count == 2 && all.Width > one.Width,
@@ -2339,6 +2340,11 @@ internal static class TestHarness
             "none");
         Check("占位符时托盘显示",
             TrayIconPolicy.ShowTrayIcon("aggregate", true, false, false), "shown");
+
+        // 挂件只显示数字，不带百分号；进度条解析要能同时吃带/不带 % 两种写法。
+        Check("进度解析无百分号", TaskbarReferenceRenderer.PercentOf("70") == 70, "70");
+        Check("进度解析带百分号", TaskbarReferenceRenderer.PercentOf("70%") == 70, "70%");
+        Check("进度解析越界夹紧", TaskbarReferenceRenderer.PercentOf("150") == 100, "150");
 
         // 底色采样：回落到主题色时必须是任务栏色而不是白/黑，
         // 且浅色主题明显比深色主题亮。

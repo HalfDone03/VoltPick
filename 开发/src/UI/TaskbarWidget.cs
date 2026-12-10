@@ -368,7 +368,8 @@ namespace DeviceBattery
                 item.Glyph = GlyphFor(device);
                 item.HasValue = device.HasValue;
                 item.Percent = device.HasValue ? device.PercentOrZero : -1;
-                item.PercentText = device.HasValue ? device.PercentOrZero.ToString() + "%" : "?";
+                // 只显示数字，不带百分号：任务栏空间紧，% 在这里是冗余信息。
+                item.PercentText = device.HasValue ? device.PercentOrZero.ToString() : "?";
                 item.Charging = device.Status == DeviceStatus.Charging;
                 item.Low = TaskbarStripStyle.IsLow(device);
                 item.Dim = device.Status == DeviceStatus.Sleeping ||
