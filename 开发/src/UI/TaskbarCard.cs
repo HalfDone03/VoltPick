@@ -24,6 +24,11 @@ namespace DeviceBattery
         private const int DesignWidth = 344;
         private const int DesignPad = 14;
         private const int DesignRadius = 10;
+        /// <summary>标签列宽度：按最长的标签实测，避免「最后更新」被截成「最后...」。</summary>
+        private static readonly string[] KeyValueLabels = new string[]
+        {
+            "预计续航", "最后更新", "电压", "左右耳"
+        };
 
         private readonly Timer _fade = new Timer();
         private DeviceState _device;
@@ -161,23 +166,60 @@ namespace DeviceBattery
         private int MeasureContentHeight()
         {
             int height = DesignPad;        // 顶部留白
-            height += 20;                  // 设备名（单行，过长用省略号）
-            height += 6;
-            height += 40;                  // 大号电量
+            height += 20;                  // 设备名
+            height += 4;
+            height += BigPercentHeight();  // 大号电量（实测，不写死 40）
             height += 8;
             height += 8;                   // 进度条
-            height += 12;
+            height += 10;
             height += 16;                  // 状态行
-            height += 14;                  // 分隔
-            height += 52;                  // 曲线
-            height += 10;                  // 图表刻度
+            height += 12;
+            height += 1;                   // 分隔线
+            height += 10;
+            // 有历史才留出曲线高度；没数据就只占一行提示，别空一大片。
+            height += HasSparkline() ? ChartHeight() + 8 : 20;
             int extra = ExtraRows();
             if (extra > 0)
             {
-                height += 8 + extra * 18;
+                height += 10 + extra * KeyValueRowHeight();
             }
             height += DesignPad;           // 底部留白
             return height;
+        }
+
+        /// <summary>大号电量的实际行高：按字体实测，避免写死 40 造成大空隙。</summary>
+        private int BigPercentHeight()
+        {
+            // Theme.PaintFont 返回的是缓存共享字体，绝对不能 Dispose，
+            // 否则后续 DrawString 会抛 ArgumentException、整张卡片画不出来。
+            Font font = Theme.PaintFont(Theme.FontPanelValue, FontStyle.Bold);
+            return Math.Max(24, (int)Math.Ceiling(font.GetHeight() * 0.82f));
+        }
+
+        private int ChartHeight()
+        {
+            return 48;
+        }
+
+        private int KeyValueRowHeight()
+        {
+            return 19;
+        }
+
+        /// <summary>这台设备 24 小时内是否有足够的采样画曲线。</summary>
+        private bool HasSparkline()
+        {
+            if (_device == null) return false;
+            BatteryHistorySeries series = BatteryHistory.GetSeries(_device.Id);
+            if (series == null || series.Samples == null) return false;
+            long from = BatteryHistory.ToUnixSeconds(DateTime.Now.AddHours(-24));
+            int count = 0;
+            for (int i = 0; i < series.Samples.Count; i++)
+            {
+                if (series.Samples[i].Time >= from) count++;
+                if (count >= 2) return true;
+            }
+            return false;
         }
 
         /// <summary>曲线下方还要补几行数据（续航、最后更新、电压、双耳电量）。</summary>
@@ -207,17 +249,36 @@ namespace DeviceBattery
             {
                 return null;
             }
+            // currentCharging 必须给出明确的 true/false：BatteryStats 只在
+            // 「明确未充电」时才计算 RemainingHours，传 null 会永远显示「数据不足」。
+            bool charging = _device.Status == DeviceStatus.Charging;
             return BatteryStats.Compute(series.Samples,
                 _device.HasValue ? (int?)_device.PercentOrZero : null,
-                _device.Status == DeviceStatus.Charging ? (bool?)true : null);
+                charging);
         }
 
         protected override void OnPaint(PaintEventArgs e)
         {
             base.OnPaint(e);
-            Graphics g = e.Graphics;
+            PaintCard(e.Graphics);
+        }
+
+        /// <summary>
+        /// 把整张卡片画到任意 Graphics 上。抽出来是为了让预览/断言能直接渲染，
+        /// 不必依赖 DrawToBitmap（它对这个窗体只会画出一个红叉占位符）。
+        /// </summary>
+        internal void PaintCard(Graphics g)
+        {
+            if (g == null) return;
+            // 先把整块底填满实色再画。TextRenderer.DrawText 走 GDI，
+            // 在未初始化（透明）的位图上做 ClearType 会退化成二值硬边，字全是锯齿。
+            using (SolidBrush backdrop = new SolidBrush(Theme.TaskbarPlate(_light)))
+            {
+                g.FillRectangle(backdrop, new Rectangle(0, 0, Width, Height));
+            }
             g.SmoothingMode = SmoothingMode.AntiAlias;
             g.PixelOffsetMode = PixelOffsetMode.Half;
+            g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
 
             // 圆角实底卡片：完全不透明，壁纸不会透进来。
             Rectangle bounds = new Rectangle(0, 0, Width - 1, Height - 1);
@@ -242,6 +303,12 @@ namespace DeviceBattery
             Color track = _light ? Color.FromArgb(212, 212, 212) : Color.FromArgb(84, 84, 84);
             Color hair = _light ? Color.FromArgb(228, 228, 228) : Color.FromArgb(64, 64, 64);
             bool low = TaskbarStripStyle.IsLow(_device);
+            // 休眠/数据过期时整体变淡，和任务栏挂件的行为保持一致：
+            // 用户一眼就能看出"这个数字是上次读到的，不是实时的"。
+            bool stale = _device.Status == DeviceStatus.Sleeping ||
+                         _device.Status == DeviceStatus.Stale ||
+                         _device.Status == DeviceStatus.Offline ||
+                         TaskbarItemFallback.IsStale(_device);
             Color accent = low ? Theme.TaskbarLow(_light) : Theme.TaskbarCharging(_light);
             if (!low && _device.Status != DeviceStatus.Charging)
             {
@@ -263,38 +330,45 @@ namespace DeviceBattery
             // 名称放不下时先降一档字号，尽量把完整型号显示出来；
             // 直接 EndEllipsis 会把「Tri-Mode」这种关键后缀切掉，用户分不清是哪台设备。
             Font fittedName = FitNameFont(nameFont, _device.DisplayName, nameW, nameH);
-            TextRenderer.DrawText(g, _device.DisplayName, fittedName,
-                new Rectangle(pad, y, nameW, nameH), fg,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter |
-                TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix |
-                TextFormatFlags.EndEllipsis);
+            DrawClipped(g, _device.DisplayName, fittedName,
+                new Rectangle(pad, y, nameW, nameH), fg, StringAlignment.Near);
             if (!ReferenceEquals(fittedName, nameFont))
             {
                 fittedName.Dispose();
             }
             DrawCategoryGlyph(g, new Rectangle(pad + inner - glyphW, y, glyphW, nameH), fg);
-            y += nameH + UiScale.Px(this, 6);
+            y += nameH + UiScale.Px(this, 4);
 
             // ── 大号电量 + 充电闪电
             string levelText = _device.HasValue
                 ? _device.PercentOrZero.ToString(CultureInfo.CurrentCulture) + "%"
                 : "—";
             SizeF levelSize;
-            using (SolidBrush brush = new SolidBrush(low ? accent : fg))
+            Color levelColor = low ? accent : fg;
+            if (stale && !low)
+            {
+                levelColor = dim;
+            }
+            using (SolidBrush brush = new SolidBrush(levelColor))
             {
                 g.DrawString(levelText, bigFont, brush, pad, y);
                 levelSize = g.MeasureString(levelText, bigFont);
             }
             if (_device.Status == DeviceStatus.Charging)
             {
-                using (Font boltFont = Theme.PaintFont(Theme.FontTitle, FontStyle.Regular))
-                using (SolidBrush brush = new SolidBrush(accent))
+                // 闪电码点只在图标字体里有，普通 UI 字体画出来是方块。
+                Font boltFont = IconGlyphFont();
+                // 满电用蓝色、充电中用绿色，和任务栏挂件保持一致。
+                Color boltColor = _device.HasValue && _device.PercentOrZero >= 100
+                    ? Theme.TaskbarFull(_light)
+                    : Theme.TaskbarCharging(_light);
+                using (SolidBrush brush = new SolidBrush(boltColor))
                 {
                     g.DrawString("\uE945", boltFont, brush,
                         pad + levelSize.Width + UiScale.Px(this, 4), y + UiScale.Px(this, 2));
                 }
             }
-            y += UiScale.Px(this, 40);
+            y += UiScale.Px(this, BigPercentHeight());
 
             // ── 进度条
             int barH = UiScale.Px(this, 8);
@@ -315,13 +389,12 @@ namespace DeviceBattery
                     g.FillPath(brush, fillPath);
                 }
             }
-            y += barH + UiScale.Px(this, 12);
+            y += barH + UiScale.Px(this, 10);
 
             // ── 状态行：传输方式 · 状态
-            TextRenderer.DrawText(g, BuildStatusLine(), smallFont,
-                new Rectangle(pad, y, inner, UiScale.Px(this, 16)), dim,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-            y += UiScale.Px(this, 16) + UiScale.Px(this, 14);
+            DrawClipped(g, BuildStatusLine(), smallFont,
+                new Rectangle(pad, y, inner, UiScale.Px(this, 16)), dim, StringAlignment.Near);
+            y += UiScale.Px(this, 16) + UiScale.Px(this, 12);
 
             // ── 分隔线
             using (Pen pen = new Pen(hair, 1f))
@@ -330,16 +403,25 @@ namespace DeviceBattery
             }
             y += UiScale.Px(this, 10);
 
-            // ── 24 小时曲线
-            Rectangle chart = new Rectangle(pad, y, inner, UiScale.Px(this, 52));
-            DrawSparkline(g, chart, accent, dim, tinyFont);
-            y += UiScale.Px(this, 52) + UiScale.Px(this, 10);
+            // ── 24 小时曲线：没数据就只写一行提示，不占一大片空白
+            if (HasSparkline())
+            {
+                Rectangle chart = new Rectangle(pad, y, inner, UiScale.Px(this, ChartHeight()));
+                DrawSparkline(g, chart, accent, dim, tinyFont);
+                y += UiScale.Px(this, ChartHeight()) + UiScale.Px(this, 8);
+            }
+            else
+            {
+                DrawClipped(g, "最近 24 小时还没有采样", tinyFont,
+                    new Rectangle(pad, y, inner, UiScale.Px(this, 20)), dim, StringAlignment.Near);
+                y += UiScale.Px(this, 20);
+            }
 
             // ── 数据行：续航、最后更新、电压、双耳
             int extra = ExtraRows();
             if (extra > 0)
             {
-                y += UiScale.Px(this, 8);
+                y += UiScale.Px(this, 10);
                 BatteryStats stats = BatteryStatsForDevice();
                 if (stats != null)
                 {
@@ -367,18 +449,62 @@ namespace DeviceBattery
             }
         }
 
-        /// <summary>一行「标签    值」：标签靠左、值靠右，右对齐看起来才整齐。</summary>
+        /// <summary>标签列宽度：所有标签里最宽的那个 + 一点余量。</summary>
+        private int LabelColumnWidth(Font font)
+        {
+            int widest = 0;
+            for (int i = 0; i < KeyValueLabels.Length; i++)
+            {
+                Size size = TextRenderer.MeasureText(KeyValueLabels[i], font,
+                    new Size(int.MaxValue, int.MaxValue),
+                    TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix);
+                if (size.Width > widest) widest = size.Width;
+            }
+            return widest + UiScale.Px(this, 6);
+        }
+
+        /// <summary>
+        /// 单行文字：垂直居中 + 超出用省略号 + 按 alignment 对齐。
+        /// 用 GDI+ 的 DrawString（配合 AntiAliasGridFit）而不是 TextRenderer：
+        /// TextRenderer 走 GDI，画到内存位图上时 ClearType 会退化成二值硬边，字全是锯齿。
+        /// </summary>
+        private static void DrawClipped(Graphics g, string text, Font font, Rectangle bounds,
+            Color color, StringAlignment alignment)
+        {
+            if (string.IsNullOrEmpty(text) || bounds.Width <= 0 || bounds.Height <= 0) return;
+            using (StringFormat format = new StringFormat(StringFormatFlags.NoWrap))
+            {
+                format.Alignment = alignment;
+                format.LineAlignment = StringAlignment.Center;
+                format.Trimming = StringTrimming.EllipsisCharacter;
+                format.FormatFlags |= StringFormatFlags.NoClip;
+                using (SolidBrush brush = new SolidBrush(color))
+                {
+                    g.DrawString(text, font, brush, bounds, format);
+                }
+            }
+        }
+
+        /// <summary>
+        /// 一行「标签    值」：标签靠左、值靠右。
+        /// 标签按固定宽度排（不是各占一半），否则「左右耳 左 85% 右 82% 盒 90%」
+        /// 这种长值会被右边那半格切掉。
+        /// </summary>
         private int DrawKeyValue(Graphics g, int pad, int y, int inner, Font font,
             Color labelColor, Color valueColor, string label, string value)
         {
-            int rowH = UiScale.Px(this, 18);
-            TextRenderer.DrawText(g, label, font,
-                new Rectangle(pad, y, inner / 2, rowH), labelColor,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPrefix);
-            TextRenderer.DrawText(g, value, font,
-                new Rectangle(pad + inner / 2, y, inner / 2, rowH), valueColor,
-                TextFormatFlags.Right | TextFormatFlags.VerticalCenter |
-                TextFormatFlags.NoPrefix | TextFormatFlags.EndEllipsis);
+            int rowH = UiScale.Px(this, KeyValueRowHeight());
+            int labelW = LabelColumnWidth(font);
+            DrawClipped(g, label, font, new Rectangle(pad, y, labelW, rowH),
+                labelColor, StringAlignment.Near);
+            int valueX = pad + labelW + UiScale.Px(this, 8);
+            int valueW = pad + inner - valueX;
+            if (valueW < UiScale.Px(this, 60))
+            {
+                valueW = UiScale.Px(this, 60);
+            }
+            DrawClipped(g, value, font, new Rectangle(valueX, y, valueW, rowH),
+                valueColor, StringAlignment.Far);
             return y + rowH;
         }
 
@@ -428,6 +554,30 @@ namespace DeviceBattery
             return parts.Count == 0 ? "数据不足" : string.Join("  ", parts.ToArray());
         }
 
+        /// <summary>图标字体（Segoe Fluent Icons，缺失时回落 MDL2），缓存复用不释放。</summary>
+        private static Font _glyphFont;
+
+        private static Font IconGlyphFont()
+        {
+            if (_glyphFont != null)
+            {
+                return _glyphFont;
+            }
+            string[] candidates = new string[] { "Segoe Fluent Icons", "Segoe MDL2 Assets" };
+            for (int i = 0; i < candidates.Length; i++)
+            {
+                try
+                {
+                    _glyphFont = new Font(candidates[i], Theme.FontTitle,
+                        FontStyle.Regular, GraphicsUnit.Pixel);
+                    return _glyphFont;
+                }
+                catch (Exception) { }
+            }
+            _glyphFont = Theme.PaintFont(Theme.FontTitle, FontStyle.Regular);
+            return _glyphFont;
+        }
+
         /// <summary>右上角画设备类别字形，让卡片一眼看出是鼠标还是键盘。</summary>
         private void DrawCategoryGlyph(Graphics g, Rectangle rect, Color color)
         {
@@ -435,7 +585,8 @@ namespace DeviceBattery
             if (string.IsNullOrEmpty(glyph)) return;
             try
             {
-                using (Font iconFont = Theme.PaintFont(Theme.FontTitle, FontStyle.Regular))
+                // 类别字形必须用图标字体，普通 UI 字体里没有这些码点，只会画成方块。
+                Font iconFont = IconGlyphFont();
                 using (StringFormat format = new StringFormat(StringFormatFlags.NoWrap))
                 {
                     format.Alignment = StringAlignment.Far;
@@ -471,8 +622,7 @@ namespace DeviceBattery
             }
             if (points.Count < 2)
             {
-                TextRenderer.DrawText(g, "暂无 24 小时数据", font, rect, dim,
-                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+                DrawClipped(g, "暂无 24 小时数据", font, rect, dim, StringAlignment.Center);
                 return;
             }
             // 100% / 50% 两条淡参考线，让曲线有刻度感。

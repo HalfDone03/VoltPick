@@ -38,8 +38,9 @@ internal static class TestHarness
     //   + 3（底色采样在挂件左侧、不与挂件重叠、缓存键含位置）
     //   + 1（悬停卡片窗口样式）
     //   + 1（占位符点击有响应）
-    //   + 2（个位数居中、两位数居中）= 585。
-    private const int ExpectedChecks = 585;
+    //   + 2（个位数居中、两位数居中）
+    //   + 3（续航明确未充电、续航传 null、PaintFont 共享实例）= 588。
+    private const int ExpectedChecks = 588;
 
     private static int _passed;
     private static int _failed;
@@ -2424,6 +2425,30 @@ internal static class TestHarness
         Check("个位数居中", Math.Abs(centerA - centerC) <= 2, centerA + "/" + centerC);
         Check("两位数居中", Math.Abs(centerB - centerC) <= 2, centerB + "/" + centerC);
         measureFonts.Dispose();
+
+        // 卡片续航：currentCharging 必须传明确 false，传 null 会让 RemainingHours 永远是 null，
+        // 界面上就一直显示「数据不足」。
+        List<BatteryHistorySample> statsSamples = new List<BatteryHistorySample>();
+        long baseTime = BatteryHistory.ToUnixSeconds(DateTime.Now.AddHours(-4));
+        for (int i = 0; i <= 24; i++)
+        {
+            BatteryHistorySample sample = new BatteryHistorySample();
+            sample.Time = baseTime + i * 600;      // 每 10 分钟
+            sample.Percent = 100 - i * 2;          // 4 小时掉 48 个点
+            sample.Charging = 0;
+            statsSamples.Add(sample);
+        }
+        BatteryStats withFalse = BatteryStats.Compute(statsSamples, 52, false);
+        BatteryStats withNull = BatteryStats.Compute(statsSamples, 52, (bool?)null);
+        Check("续航：明确未充电时能算出", withFalse.RemainingHours.HasValue,
+            withFalse.RemainingHours.HasValue ? withFalse.RemainingHours.Value.ToString("F1") : "null");
+        Check("续航：传 null 时算不出", !withNull.RemainingHours.HasValue, "null");
+
+        // 共享字体不能被 Dispose：Theme.PaintFont 返回缓存实例，
+        // 释放后 DrawString 会抛 ArgumentException，整张卡片画不出来。
+        Font shared = Theme.PaintFont(Theme.FontSmall, FontStyle.Regular);
+        Font sharedAgain = Theme.PaintFont(Theme.FontSmall, FontStyle.Regular);
+        Check("PaintFont 返回共享实例", ReferenceEquals(shared, sharedAgain), "cached");
 
         // 底色采样：回落到主题色时必须是任务栏色而不是白/黑，
         // 且浅色主题明显比深色主题亮。
