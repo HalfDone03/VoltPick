@@ -117,14 +117,20 @@ namespace DeviceBattery
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
             TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
 
+        // 电量数字靠右：紧贴闪电/右侧留白，和任务栏原生图标的视觉重心一致。
+        private const TextFormatFlags RightFlags =
+            TextFormatFlags.Right | TextFormatFlags.VerticalCenter |
+            TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
+
         /// <summary>
-        /// 文字在数字列内的中心点（相对列左边界），供断言验证不同位数是否对齐。
+        /// 文字在数字列内实际绘制时的左边缘（相对列左边界）。
+        /// 靠右对齐时它等于「列宽 - 文字宽」，不同位数的右边缘因此完全一致。
         /// </summary>
-        internal static int TextCenterForTests(string text, TaskbarFonts fonts, float scale)
+        internal static int TextLeftOffsetForTests(string text, TaskbarFonts fonts, float scale)
         {
             int cell = TextCell(fonts, scale);
             int width = Measure(text, fonts.Text).Width;
-            return (cell - width) / 2 + width / 2;
+            return Math.Max(0, cell - width);
         }
 
         /// <summary>整条挂件的高度（像素）：按 DPI 放大，最少 24，最多 72。</summary>
@@ -293,9 +299,9 @@ namespace DeviceBattery
                 }
                 if (!string.IsNullOrEmpty(box.Text))
                 {
-                    // 数字列按「100」预留宽度，但 70 只有两位：左对齐会在右边留一截空白，
-                    // 整条挂件看起来"电量没贴住图标"。改成在列内居中，视觉重心才稳。
-                    DrawCentered(graphics, box.Text, fonts.Text, box.TextRect, box.TextColor);
+                    // 数字列按「100」预留宽度，靠右对齐：个位数和三位数的右边缘都对齐，
+                    // 整条挂件右边界稳定，读数看起来是"贴在右边"的。
+                    DrawRight(graphics, box.Text, fonts.Text, box.TextRect, box.TextColor);
                 }
                 if (!string.IsNullOrEmpty(box.Bolt))
                 {
@@ -329,6 +335,11 @@ namespace DeviceBattery
         private static void DrawCentered(Graphics graphics, string text, Font font, Rectangle bounds, Color color)
         {
             TextRenderer.DrawText(graphics, text, font, bounds, color, CenterFlags);
+        }
+
+        private static void DrawRight(Graphics graphics, string text, Font font, Rectangle bounds, Color color)
+        {
+            TextRenderer.DrawText(graphics, text, font, bounds, color, RightFlags);
         }
 
         /// <summary>从「95%」里取出 0..100；读不到时按 0 处理，不画进度。</summary>

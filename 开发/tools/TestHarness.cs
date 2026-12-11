@@ -38,9 +38,9 @@ internal static class TestHarness
     //   + 3（底色采样在挂件左侧、不与挂件重叠、缓存键含位置）
     //   + 1（悬停卡片窗口样式）
     //   + 1（占位符点击有响应）
-    //   + 2（个位数居中、两位数居中）
-    //   + 3（续航明确未充电、续航传 null、PaintFont 共享实例）= 588。
-    private const int ExpectedChecks = 588;
+    //   + 3（靠右：个位数更靠右、两位数更靠右、三位数贴左边）
+    //   + 3（续航明确未充电、续航传 null、PaintFont 共享实例）= 589。
+    private const int ExpectedChecks = 589;
 
     private static int _passed;
     private static int _failed;
@@ -2419,11 +2419,13 @@ internal static class TestHarness
         measureFonts.Icon = new Font("Segoe Fluent Icons", 16f, FontStyle.Regular, GraphicsUnit.Pixel);
         measureFonts.Text = new Font("Segoe UI", 13f, FontStyle.Bold, GraphicsUnit.Pixel);
         measureFonts.Bolt = new Font("Segoe Fluent Icons", 12f, FontStyle.Regular, GraphicsUnit.Pixel);
-        int centerA = TaskbarReferenceRenderer.TextCenterForTests("5", measureFonts, 1f);
-        int centerB = TaskbarReferenceRenderer.TextCenterForTests("70", measureFonts, 1f);
-        int centerC = TaskbarReferenceRenderer.TextCenterForTests("100", measureFonts, 1f);
-        Check("个位数居中", Math.Abs(centerA - centerC) <= 2, centerA + "/" + centerC);
-        Check("两位数居中", Math.Abs(centerB - centerC) <= 2, centerB + "/" + centerC);
+        // 靠右对齐：不同位数文字宽度不同，左偏移必然不同，但右边缘（列宽）一致。
+        int offA = TaskbarReferenceRenderer.TextLeftOffsetForTests("5", measureFonts, 1f);
+        int offB = TaskbarReferenceRenderer.TextLeftOffsetForTests("70", measureFonts, 1f);
+        int offC = TaskbarReferenceRenderer.TextLeftOffsetForTests("100", measureFonts, 1f);
+        Check("个位数比三位数更靠右", offA > offC, offA + "/" + offC);
+        Check("两位数比三位数更靠右", offB > offC, offB + "/" + offC);
+        Check("三位数贴着列左边界", offC <= 1, offC.ToString());
         measureFonts.Dispose();
 
         // 卡片续航：currentCharging 必须传明确 false，传 null 会让 RemainingHours 永远是 null，
