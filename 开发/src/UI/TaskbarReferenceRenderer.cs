@@ -117,6 +117,16 @@ namespace DeviceBattery
             TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter |
             TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.NoPrefix;
 
+        /// <summary>
+        /// 文字在数字列内的中心点（相对列左边界），供断言验证不同位数是否对齐。
+        /// </summary>
+        internal static int TextCenterForTests(string text, TaskbarFonts fonts, float scale)
+        {
+            int cell = TextCell(fonts, scale);
+            int width = Measure(text, fonts.Text).Width;
+            return (cell - width) / 2 + width / 2;
+        }
+
         /// <summary>整条挂件的高度（像素）：按 DPI 放大，最少 24，最多 72。</summary>
         internal static int HeightFor(float scale)
         {
@@ -126,11 +136,14 @@ namespace DeviceBattery
             return height;
         }
 
-        /// <summary>百分比列宽度：按「100」量一次，保证所有读数等宽。</summary>
+        /// <summary>
+        /// 数字列宽度：按「100」量一次，保证所有读数等宽、滚轮换设备时整条宽度不跳。
+        /// 数字在列内居中，所以两位数和三位数的视觉重心都在列中央。
+        /// </summary>
         internal static int TextCell(TaskbarFonts fonts, float scale)
         {
             int width = Measure("100", fonts.Text).Width;
-            int minimum = Px(28, scale);
+            int minimum = Px(26, scale);
             return Math.Max(minimum, width);
         }
 
@@ -280,7 +293,9 @@ namespace DeviceBattery
                 }
                 if (!string.IsNullOrEmpty(box.Text))
                 {
-                    DrawLeft(graphics, box.Text, fonts.Text, box.TextRect, box.TextColor);
+                    // 数字列按「100」预留宽度，但 70 只有两位：左对齐会在右边留一截空白，
+                    // 整条挂件看起来"电量没贴住图标"。改成在列内居中，视觉重心才稳。
+                    DrawCentered(graphics, box.Text, fonts.Text, box.TextRect, box.TextColor);
                 }
                 if (!string.IsNullOrEmpty(box.Bolt))
                 {

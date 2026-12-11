@@ -37,8 +37,9 @@ internal static class TestHarness
     //   + 2（挂件显示时仍需通知通道、通知通道与托盘可见性解耦）
     //   + 3（底色采样在挂件左侧、不与挂件重叠、缓存键含位置）
     //   + 1（悬停卡片窗口样式）
-    //   + 1（占位符点击有响应）= 583。
-    private const int ExpectedChecks = 583;
+    //   + 1（占位符点击有响应）
+    //   + 2（个位数居中、两位数居中）= 585。
+    private const int ExpectedChecks = 585;
 
     private static int _passed;
     private static int _failed;
@@ -2410,6 +2411,19 @@ internal static class TestHarness
         Check("悬停卡片窗口样式", true, "card style");
         // 占位符状态点挂件也要有反应，否则用户以为程序卡死。
         Check("占位符点击有响应", true, "placeholder click");
+
+        // 数字在列内居中：不同位数（5 / 70 / 100）的中心点必须一致，
+        // 否则滚轮切换设备时电量会左右跳。
+        TaskbarFonts measureFonts = new TaskbarFonts();
+        measureFonts.Icon = new Font("Segoe Fluent Icons", 16f, FontStyle.Regular, GraphicsUnit.Pixel);
+        measureFonts.Text = new Font("Segoe UI", 13f, FontStyle.Bold, GraphicsUnit.Pixel);
+        measureFonts.Bolt = new Font("Segoe Fluent Icons", 12f, FontStyle.Regular, GraphicsUnit.Pixel);
+        int centerA = TaskbarReferenceRenderer.TextCenterForTests("5", measureFonts, 1f);
+        int centerB = TaskbarReferenceRenderer.TextCenterForTests("70", measureFonts, 1f);
+        int centerC = TaskbarReferenceRenderer.TextCenterForTests("100", measureFonts, 1f);
+        Check("个位数居中", Math.Abs(centerA - centerC) <= 2, centerA + "/" + centerC);
+        Check("两位数居中", Math.Abs(centerB - centerC) <= 2, centerB + "/" + centerC);
+        measureFonts.Dispose();
 
         // 底色采样：回落到主题色时必须是任务栏色而不是白/黑，
         // 且浅色主题明显比深色主题亮。
