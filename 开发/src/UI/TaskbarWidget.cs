@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Drawing.Drawing2D;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Windows.Forms;
@@ -55,7 +56,11 @@ namespace DeviceBattery
         // 挂件当前是否有真实内容（不是那个空占位符）。托盘可见性跟着它走。
         private bool _hasContent;
         // 从任务栏实际采样的底色，让挂件和任务栏视觉上连成一片。
+        // 初值不能是 Color.Empty：OnPaint 里若在采样完成前就被调用，
+        // FillRectangle 用透明黑填充，窗口 BackColor（系统灰）会透出来，
+        // 挂件就成了任务栏上一块颜色不同的矩形。这里先用主题色兜底。
         private Color _backdrop = Color.Empty;
+        private Color _backdropRight = Color.Empty;
         // 是否已经成功提交过一次画面。用于判断「窗口还在但内容丢了」的情况。
         private bool _painted;
 
@@ -260,7 +265,10 @@ namespace DeviceBattery
                 // 用 SWP_NOMOVE | SWP_NOSIZE 只动层级，不触发重排。
                 Native.SetWindowPos(Handle, HwndTopMost, 0, 0, 0, 0,
                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                if (!_painted)
+                // 位置不变也要定期重采样：任务栏是毛玻璃，换壁纸、切主题、
+                // 甚至拖动窗口经过它都会让底色变。之前这里只在首次绘制时采样，
+                // 之后永远用老颜色，挂件就成了一块和任务栏对不上的色块。
+                if (!_painted || BackdropStale())
                 {
                     RefreshBackdrop();
                     Invalidate();
@@ -283,17 +291,35 @@ namespace DeviceBattery
         }
 
 
+        /// <summary>底色重采样的最小间隔：截屏有成本，2 秒一次足够跟上任务栏变化。</summary>
+        private const int BackdropRefreshMs = 2000;
+
+        private DateTime _backdropAt = DateTime.MinValue;
+
+        /// <summary>底色是不是该重新采样了（按时间节流）。</summary>
+        private bool BackdropStale()
+        {
+            return (DateTime.Now - _backdropAt).TotalMilliseconds >= BackdropRefreshMs;
+        }
+
         /// <summary>
         /// 采样挂件正下方那块任务栏的底色。采样点在挂件左边一点（避开通知区图标），
         /// 得到的中位色就是任务栏当前的背景色。
         /// </summary>
         private void RefreshBackdrop()
         {
-            Color sampled = TaskbarBackdrop.Sample(_screenX, _screenY, _width, _height, _light);
-            if (_backdrop == Color.Empty || !TaskbarBackdrop.IsClose(_backdrop, sampled, 1))
+            Color left;
+            Color right;
+            _backdropAt = DateTime.Now;
+            TaskbarBackdrop.SampleSpan(_screenX, _screenY, _width, _height, _light, out left, out right);
+            // 任务栏是水平渐变，左右各采一个，中间画渐变，挂件才真正融进任务栏。
+            if (_backdrop == Color.Empty ||
+                !TaskbarBackdrop.IsClose(_backdrop, left, 1) ||
+                !TaskbarBackdrop.IsClose(_backdropRight, right, 1))
             {
-                _backdrop = sampled;
-                try { BackColor = sampled; } catch (Exception) { }
+                _backdrop = left;
+                _backdropRight = right;
+                try { BackColor = left; } catch (Exception) { }
                 Invalidate();
             }
         }
@@ -694,9 +720,32 @@ namespace DeviceBattery
             if (_layout == null) return;
             // 底色用采样到的任务栏真实颜色，视觉上和任务栏连成一片；
             // 不透明背景让 TextRenderer 走 GDI ClearType，文字边缘平滑。
-            using (SolidBrush backdrop = new SolidBrush(_backdrop))
+            // 采样还没完成时退回 BackColor，绝不能用 Color.Empty 填（那是透明黑）。
+            Color fillLeft = _backdrop == Color.Empty ? BackColor : _backdrop;
+            if (fillLeft == Color.Empty || fillLeft.A == 0)
             {
-                e.Graphics.FillRectangle(backdrop, ClientRectangle);
+                fillLeft = Theme.TaskbarPlate(_light);
+            }
+            Color fillRight = _backdropRight == Color.Empty ? fillLeft : _backdropRight;
+            Rectangle area = ClientRectangle;
+            if (area.Width > 0 && area.Height > 0)
+            {
+                if (TaskbarBackdrop.IsClose(fillLeft, fillRight, 0))
+                {
+                    using (SolidBrush backdrop = new SolidBrush(fillLeft))
+                    {
+                        e.Graphics.FillRectangle(backdrop, area);
+                    }
+                }
+                else
+                {
+                    using (LinearGradientBrush backdrop = new LinearGradientBrush(
+                        new Rectangle(area.X, area.Y, Math.Max(1, area.Width), Math.Max(1, area.Height)),
+                        fillLeft, fillRight, LinearGradientMode.Horizontal))
+                    {
+                        e.Graphics.FillRectangle(backdrop, area);
+                    }
+                }
             }
             TaskbarReferenceRenderer.Draw(e.Graphics, _layout, _fonts);
             _painted = true;

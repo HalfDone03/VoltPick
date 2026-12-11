@@ -4,7 +4,7 @@ using System.Drawing;
 namespace DeviceBattery
 {
     /// <summary>
-    /// 任务栏挂件的底色：直接采样任务栏那一段的真实颜色，做成不透明背景。
+    /// 任务栏挂件的底色：直接采样任务栏紧邻挂件那一段的真实颜色，做成不透明背景。
     /// <para>
     /// 为什么不用分层窗口：分层窗口按 alpha 做命中测试，透明像素会把鼠标事件
     /// 透传给下面的任务栏，挂件点不到；而且临时改窗口样式弹菜单会把
@@ -12,17 +12,21 @@ namespace DeviceBattery
     /// 命中测试正常、文字还能吃到 GDI 的 ClearType 亚像素抗锯齿。
     /// </para>
     /// <para>
-    /// 任务栏背景实测是均匀的（1200x48 区域里前 5 种颜色占绝大多数，极差 1~2），
-    /// 所以一块纯色矩形在视觉上看不出边界。
+    /// 关键：任务栏背景是<b>水平渐变</b>，不是纯色。Win11 任务栏是毛玻璃，
+    /// 壁纸是什么色调它就跟着偏什么色（绿壁纸左边就偏绿）。实测同一行上
+    /// x=2160 是 (219,224,218) 偏绿、x=2340 是 (240,242,244) 偏蓝，中间差 20 多。
+    /// 所以采样点必须紧贴挂件左右边缘，并且左右各采一个、中间画渐变，
+    /// 否则挂件会在任务栏上露出一块颜色不同的矩形。
     /// </para>
     /// </summary>
     internal static class TaskbarBackdrop
     {
-        private static Color _cached = Color.Empty;
+        private static Color _cachedLeft = Color.Empty;
+        private static Color _cachedRight = Color.Empty;
         private static DateTime _cachedAt = DateTime.MinValue;
         private static int _cachedWidth;
         private static int _cachedHeight;
-        private static int _cachedLeft;
+        private static int _cachedLeftX;
 
         /// <summary>缓存有效期：主题切换或任务栏换色后要能跟上。</summary>
         private static readonly TimeSpan CacheLifetime = TimeSpan.FromSeconds(20);
@@ -30,69 +34,100 @@ namespace DeviceBattery
         /// <summary>丢弃缓存，下次重新采样。</summary>
         internal static void Invalidate()
         {
-            _cached = Color.Empty;
+            _cachedLeft = Color.Empty;
+            _cachedRight = Color.Empty;
             _cachedAt = DateTime.MinValue;
         }
 
         /// <summary>
-        /// 取挂件位置对应的任务栏底色。
+        /// 取挂件位置对应的任务栏底色（左右两端）。
         /// </summary>
         /// <param name="left">挂件左边界（屏幕坐标）。</param>
         /// <param name="top">挂件上边界。</param>
         /// <param name="width">挂件宽度。</param>
         /// <param name="height">挂件高度。</param>
         /// <param name="light">系统任务栏是否为浅色，采样失败时用来回落。</param>
-        internal static Color Sample(int left, int top, int width, int height, bool light)
+        /// <param name="leftColor">挂件左端的底色。</param>
+        /// <param name="rightColor">挂件右端的底色。</param>
+        internal static void SampleSpan(int left, int top, int width, int height, bool light,
+            out Color leftColor, out Color rightColor)
         {
+            Color fallback = Theme.TaskbarPlate(light);
             if (width <= 0 || height <= 0)
             {
-                return Theme.TaskbarPlate(light);
+                leftColor = fallback;
+                rightColor = fallback;
+                return;
             }
-            if (_cached != Color.Empty &&
+            if (_cachedLeft != Color.Empty &&
                 _cachedWidth == width && _cachedHeight == height &&
-                _cachedLeft == left &&
+                _cachedLeftX == left &&
                 (DateTime.Now - _cachedAt) < CacheLifetime)
             {
-                return _cached;
+                leftColor = _cachedLeft;
+                rightColor = _cachedRight;
+                return;
             }
 
-            // 关键：必须采样挂件「外面」的任务栏，不能采样挂件自己的矩形。
-            // 挂件是不透明窗口，CopyFromScreen 截到的是它自己画的内容；
-            // 一旦底色偏了就会自我强化，永远改不回真实任务栏色。
-            // 取挂件左侧一段空白任务栏，垂直方向用挂件的高度带。
-            int probeWidth = ProbeWidthFor(width);
-            int probeLeft = ProbeLeftFor(left, width);
-            Color sampled;
-            if (TrySample(probeLeft, top, probeWidth, height, out sampled) ||
-                TrySample(left, top, width, height, out sampled))
+            // 紧贴挂件左右两侧各采一条窄带：越靠近挂件，渐变误差越小。
+            // 左边那 4px 空隙是挂件自身的描边留白，跳过它更干净。
+            int band = ProbeWidthFor(width);
+            Color sampleLeft;
+            Color sampleRight;
+            bool hasLeft = TrySample(ProbeLeftFor(left, width), top, band, height, out sampleLeft);
+            bool hasRight = TrySample(ProbeRightFor(left, width), top, band, height, out sampleRight);
+
+            if (!hasLeft && !hasRight)
             {
-                _cached = sampled;
-                _cachedAt = DateTime.Now;
-                _cachedWidth = width;
-                _cachedHeight = height;
-                _cachedLeft = left;
-                return sampled;
+                leftColor = fallback;
+                rightColor = fallback;
+                return;
             }
-            return Theme.TaskbarPlate(light);
+            if (!hasLeft) sampleLeft = sampleRight;
+            if (!hasRight) sampleRight = sampleLeft;
+
+            _cachedLeft = sampleLeft;
+            _cachedRight = sampleRight;
+            _cachedAt = DateTime.Now;
+            _cachedWidth = width;
+            _cachedHeight = height;
+            _cachedLeftX = left;
+            leftColor = sampleLeft;
+            rightColor = sampleRight;
         }
 
-        /// <summary>采样窗口宽度：跟着挂件宽度走，但限制在 16~48 之间。</summary>
+        /// <summary>兼容旧调用：取一个代表色（左右两端的中位）。</summary>
+        internal static Color Sample(int left, int top, int width, int height, bool light)
+        {
+            Color a;
+            Color b;
+            SampleSpan(left, top, width, height, light, out a, out b);
+            return Color.FromArgb((a.R + b.R) / 2, (a.G + b.G) / 2, (a.B + b.B) / 2);
+        }
+
+        /// <summary>
+        /// 采样带宽度：跟着挂件宽度走，但限制在 8~24 之间。
+        /// 带子越窄，采到的颜色越贴近挂件边缘那一列，渐变误差越小。
+        /// </summary>
         internal static int ProbeWidthFor(int widgetWidth)
         {
-            return Math.Min(Math.Max(16, widgetWidth), 48);
+            return Math.Min(Math.Max(8, widgetWidth), 24);
         }
 
-        /// <summary>
-        /// 采样窗口左边界：始终在挂件左侧，绝不和挂件自己重叠。
-        /// 挂件是不透明窗口，采到自己会让底色自我强化、再也改不回真实值。
-        /// </summary>
+        /// <summary>左侧采样带起点：紧贴挂件左边（留 3px 避开自身描边）。</summary>
         internal static int ProbeLeftFor(int widgetLeft, int widgetWidth)
         {
-            return widgetLeft - ProbeWidthFor(widgetWidth) - 6;
+            return widgetLeft - ProbeWidthFor(widgetWidth) - 1;
+        }
+
+        /// <summary>右侧采样带起点：紧贴挂件右边（留 3px 避开自身描边）。</summary>
+        internal static int ProbeRightFor(int widgetLeft, int widgetWidth)
+        {
+            return widgetLeft + widgetWidth + 1;
         }
 
         /// <summary>
-        /// 在挂件将要占据的那块区域里取中位色。
+        /// 在指定区域取中位色。
         /// 用中位而不是平均：万一采样点落到图标或文字上，中位色不会被拉偏。
         /// </summary>
         private static bool TrySample(int left, int top, int width, int height, out Color color)

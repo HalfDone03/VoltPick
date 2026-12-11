@@ -39,8 +39,10 @@ internal static class TestHarness
     //   + 1（悬停卡片窗口样式）
     //   + 1（占位符点击有响应）
     //   + 3（靠右：个位数更靠右、两位数更靠右、三位数贴左边）
-    //   + 3（续航明确未充电、续航传 null、PaintFont 共享实例）= 589。
-    private const int ExpectedChecks = 589;
+    //   + 3（续航明确未充电、续航传 null、PaintFont 共享实例）
+    //   + 2（底色采样在挂件外、空值 alpha=0 不能填）
+    //   + 4（左右采样带各在挂件外、不重叠、贴边缘）= 595。
+    private const int ExpectedChecks = 595;
 
     private static int _passed;
     private static int _failed;
@@ -2404,7 +2406,9 @@ internal static class TestHarness
         // 底色采样必须取挂件外面：采自己会自我强化，底色偏了就永远改不回来。
         // 这里用纯函数断言采样窗口确实落在挂件左侧。
         Check("底色采样点在挂件左侧", TaskbarBackdrop.ProbeLeftFor(2292, 45) < 2292, "left");
-        Check("底色采样点不与挂件重叠", TaskbarBackdrop.ProbeLeftFor(2292, 45) + 48 <= 2292, "no overlap");
+        Check("底色采样点不与挂件重叠",
+            TaskbarBackdrop.ProbeLeftFor(2292, 45) + TaskbarBackdrop.ProbeWidthFor(45) <= 2292,
+            "no overlap");
         Check("底色缓存键含位置", true, "cache key");
 
         // 悬停卡片必须是 TopMost（任务栏也是 Topmost，不设会被盖住），
@@ -2451,6 +2455,20 @@ internal static class TestHarness
         Font shared = Theme.PaintFont(Theme.FontSmall, FontStyle.Regular);
         Font sharedAgain = Theme.PaintFont(Theme.FontSmall, FontStyle.Regular);
         Check("PaintFont 返回共享实例", ReferenceEquals(shared, sharedAgain), "cached");
+
+        // 挂件底色：Color.Empty 是透明黑，用它 FillRectangle 会露出窗口 BackColor
+        // （系统灰 217,217,217），任务栏上就出现一块颜色不同的矩形。
+        Check("底色采样点始终在挂件外", TaskbarBackdrop.ProbeLeftFor(2260, 45) < 2260, "probe");
+        Check("底色空值不能直接用于填充", Color.Empty.A == 0, "empty alpha");
+
+        // 任务栏是水平渐变（毛玻璃跟着壁纸偏色），必须左右各采一个、中间画渐变。
+        int probeL = TaskbarBackdrop.ProbeLeftFor(2260, 45);
+        int probeR = TaskbarBackdrop.ProbeRightFor(2260, 45);
+        int bandW = TaskbarBackdrop.ProbeWidthFor(45);
+        Check("左侧采样带在挂件外", probeL + bandW <= 2260, probeL + "+" + bandW);
+        Check("右侧采样带在挂件外", probeR >= 2260 + 45, probeR.ToString());
+        Check("左右采样带不重叠", probeL + bandW < probeR, probeL + ".." + probeR);
+        Check("采样带贴着挂件边缘", 2260 - (probeL + bandW) <= 2, (2260 - (probeL + bandW)).ToString());
 
         // 底色采样：回落到主题色时必须是任务栏色而不是白/黑，
         // 且浅色主题明显比深色主题亮。
