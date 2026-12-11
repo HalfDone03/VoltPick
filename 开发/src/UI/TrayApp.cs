@@ -349,7 +349,9 @@ namespace DeviceBattery
         {
             return TrayIconPolicy.ShowTrayIcon(AppSettings.Current.DisplayMode,
                 AppSettings.Current.TaskbarWidgetEnabled, !IsTaskbarWidgetShowing(),
-                _taskbarWidget != null && !_taskbarWidget.IsDisposed && _taskbarWidget.HasContent);
+                _taskbarWidget != null && !_taskbarWidget.IsDisposed && _taskbarWidget.HasContent,
+                _taskbarWidget != null && !_taskbarWidget.IsDisposed &&
+                    _taskbarWidget.SuppressedByFullscreen);
         }
 
         /// <summary>挂件是否正在正常显示（存在、没销毁、没回退）。</summary>

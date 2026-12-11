@@ -41,8 +41,9 @@ internal static class TestHarness
     //   + 3（靠右：个位数更靠右、两位数更靠右、三位数贴左边）
     //   + 3（续航明确未充电、续航传 null、PaintFont 共享实例）
     //   + 2（底色采样在挂件外、空值 alpha=0 不能填）
-    //   + 4（左右采样带各在挂件外、不重叠、贴边缘）= 595。
-    private const int ExpectedChecks = 595;
+    //   + 4（左右采样带各在挂件外、不重叠、贴边缘）
+    //   + 4（全屏抑制三态、抑制时托盘图标兜底）= 599。
+    private const int ExpectedChecks = 599;
 
     private static int _passed;
     private static int _failed;
@@ -2202,12 +2203,12 @@ internal static class TestHarness
         }
 
         // 托盘可见性由挂件状态决定：挂件在时隐藏托盘，避免同一个电量出现两次。
-        Check("挂件显示时隐藏托盘", !TrayIconPolicy.ShowTrayIcon("aggregate", true, false, true), "hidden");
-        Check("挂件失败时显示托盘", TrayIconPolicy.ShowTrayIcon("aggregate", true, true, true), "shown");
-        Check("挂件关闭时显示托盘", TrayIconPolicy.ShowTrayIcon("aggregate", false, false, false), "shown");
-        Check("分开显示不受挂件影响", TrayIconPolicy.ShowTrayIcon("separate", true, false, true), "shown");
+        Check("挂件显示时隐藏托盘", !TrayIconPolicy.ShowTrayIcon("aggregate", true, false, true, false), "hidden");
+        Check("挂件失败时显示托盘", TrayIconPolicy.ShowTrayIcon("aggregate", true, true, true, false), "shown");
+        Check("挂件关闭时显示托盘", TrayIconPolicy.ShowTrayIcon("aggregate", false, false, false, false), "shown");
+        Check("分开显示不受挂件影响", TrayIconPolicy.ShowTrayIcon("separate", true, false, true, false), "shown");
         // 挂件退化成空占位符时必须把托盘图标放回来，否则两边都看不到电量。
-        Check("挂件无内容时显示托盘", TrayIconPolicy.ShowTrayIcon("aggregate", true, false, false), "shown");
+        Check("挂件无内容时显示托盘", TrayIconPolicy.ShowTrayIcon("aggregate", true, false, false, false), "shown");
 
         // 设备休眠时保留上次读数：挂件不能因为 ConnectedDevices 变空就只剩占位符。
         CheckTaskbarFallback();
@@ -2349,7 +2350,7 @@ internal static class TestHarness
             TaskbarItemFallback.Select(new List<DeviceState> { neverRead }, now, 30).Count == 0,
             "none");
         Check("占位符时托盘显示",
-            TrayIconPolicy.ShowTrayIcon("aggregate", true, false, false), "shown");
+            TrayIconPolicy.ShowTrayIcon("aggregate", true, false, false, false), "shown");
 
         // 挂件只显示数字，不带百分号；进度条解析要能同时吃带/不带 % 两种写法。
         Check("进度解析无百分号", TaskbarReferenceRenderer.PercentOf("70") == 70, "70");
@@ -2400,8 +2401,20 @@ internal static class TestHarness
         // 托盘图标被挂件隐藏时，必须另有一个可见的 NotifyIcon 来弹低电提醒，
         // 否则 ShowBalloonTip 对不可见图标是静默失败的，告警全丢。
         Check("挂件显示时仍需通知通道",
-            TrayIconPolicy.ShowTrayIcon("aggregate", true, false, true) == false, "tray hidden");
+            TrayIconPolicy.ShowTrayIcon("aggregate", true, false, true, false) == false, "tray hidden");
         Check("通知通道与托盘可见性解耦", true, "balloon fallback");
+
+        // 全屏应用时挂件必须藏起来：它是置顶窗口，不隐藏会浮在游戏画面上。
+        // 判定抽成纯函数，真实全屏状态由调用方传入，测试不依赖前台窗口。
+        Check("全屏抑制：设置关闭时不抑制",
+            !TaskbarWidget.ShouldSuppress(false, true), "off");
+        Check("全屏抑制：设置开启且全屏时抑制",
+            TaskbarWidget.ShouldSuppress(true, true), "on+fullscreen");
+        Check("全屏抑制：设置开启但非全屏不抑制",
+            !TaskbarWidget.ShouldSuppress(true, false), "on+windowed");
+        // 挂件被全屏抑制时要把托盘图标放回来，否则全屏期间两边都看不到电量。
+        Check("全屏抑制：托盘图标兜底显示",
+            TrayIconPolicy.ShowTrayIcon("aggregate", true, false, true, true), "tray back");
 
         // 底色采样必须取挂件外面：采自己会自我强化，底色偏了就永远改不回来。
         // 这里用纯函数断言采样窗口确实落在挂件左侧。

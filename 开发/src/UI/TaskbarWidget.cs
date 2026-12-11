@@ -23,8 +23,11 @@ namespace DeviceBattery
         private const uint SWP_NOSIZE = 0x0001;
         private const uint SWP_NOMOVE = 0x0002;
         private const int CheckMs = 1000;
+        // 全屏切换要快速响应：250ms 内挂件就该从游戏画面上消失。
+        private const int FullscreenCheckMs = 250;
 
         private readonly Timer _check = new Timer();
+        private readonly Timer _fullscreenCheck = new Timer();
         private BatterySnapshot _snapshot;
         private IntPtr _lastTrayHandle = IntPtr.Zero;
         private DateTime _firstFailure = DateTime.MinValue;
@@ -63,6 +66,8 @@ namespace DeviceBattery
         private Color _backdropRight = Color.Empty;
         // 是否已经成功提交过一次画面。用于判断「窗口还在但内容丢了」的情况。
         private bool _painted;
+        // 是否因全屏应用而被临时隐藏。退出全屏后靠它判断需不需要恢复显示。
+        private bool _suppressedByFullscreen;
 
         public TaskbarWidget()
         {
@@ -78,6 +83,10 @@ namespace DeviceBattery
             ClientSize = new Size(_width, _height);
             _check.Interval = CheckMs;
             _check.Tick += delegate { Reposition(); };
+            // 全屏检测单独用一个更快的定时器：主轮询 1 秒一次（定位/布局够用），
+            // 但全屏切换必须尽快响应，否则切进游戏后挂件会多浮在画面上最多 1 秒。
+            _fullscreenCheck.Interval = FullscreenCheckMs;
+            _fullscreenCheck.Tick += delegate { Reposition(); };
             _light = Theme.IsSystemTaskbarDark() == false;
             // 不透明底色：命中测试正常，文字还能吃到 GDI 的 ClearType。
             BackColor = Theme.TaskbarPlate(_light);
@@ -115,12 +124,14 @@ namespace DeviceBattery
             Show();
             Reposition();
             _check.Start();
+            _fullscreenCheck.Start();
             InstallWheel();
         }
 
         public void Stop()
         {
             _check.Stop();
+            _fullscreenCheck.Stop();
             DisposeWheel();
             HideCard();
             Hide();
@@ -130,6 +141,12 @@ namespace DeviceBattery
         public bool HasContent
         {
             get { return _hasContent; }
+        }
+
+        /// <summary>挂件是否正被全屏应用临时隐藏（此时需要把托盘图标放回来兜底）。</summary>
+        public bool SuppressedByFullscreen
+        {
+            get { return _suppressedByFullscreen; }
         }
 
         public void SetSnapshot(BatterySnapshot snapshot)
@@ -214,8 +231,82 @@ namespace DeviceBattery
             Render();
         }
 
+        /// <summary>
+        /// 全屏应用（游戏、全屏视频）时是否应该把挂件藏起来。
+        /// <para>
+        /// 挂件是置顶窗口，不隐藏就会浮在游戏画面之上——这是用户打游戏时看到的那块图标。
+        /// 独立成纯函数便于断言，真实的全屏判定由调用方传入。
+        /// </para>
+        /// </summary>
+        internal static bool ShouldSuppress(bool enabled, bool fullscreenActive)
+        {
+            return enabled && fullscreenActive;
+        }
+
+        /// <summary>
+        /// 全屏判定需要连续命中几次才切换状态（迟滞）。
+        /// <para>
+        /// 250ms 轮询下，切换前后台、Alt+Tab、游戏启动瞬间的窗口切换都可能让
+        /// 单次判定在 true/false 之间抖一下。不做迟滞的话挂件会一闪一闪。
+        /// 连续 2 次（约 500ms）同向才认，抖动就被滤掉了。
+        /// </para>
+        /// </summary>
+        private const int FullscreenHysteresis = 2;
+
+        // 连续判定为全屏 / 非全屏的次数。
+        private int _fullscreenStreak;
+        private int _windowedStreak;
+
+        /// <summary>
+        /// 全屏抑制判定 + 状态切换。返回 true 表示本轮应完全跳过绘制。
+        /// </summary>
+        private bool ApplyFullscreenSuppression()
+        {
+            bool enabled = AppSettings.Current.HideWidgetInFullscreen;
+            bool fullscreen = enabled && Native.IsFullscreenAppActive();
+
+            // 统计同向连续次数，凑够迟滞阈值才真正切换。
+            if (fullscreen)
+            {
+                _fullscreenStreak++;
+                _windowedStreak = 0;
+            }
+            else
+            {
+                _windowedStreak++;
+                _fullscreenStreak = 0;
+            }
+
+            if (fullscreen && !_suppressedByFullscreen && _fullscreenStreak >= FullscreenHysteresis)
+            {
+                _suppressedByFullscreen = true;
+                // 钩子、悬停卡片、窗口本体一起收掉，避免残留任何可见元素。
+                DisposeWheel();
+                HideCard();
+                if (Visible) { Hide(); }
+                Log.Info("检测到全屏应用，挂件已隐藏");
+            }
+            else if (!fullscreen && _suppressedByFullscreen && _windowedStreak >= FullscreenHysteresis)
+            {
+                _suppressedByFullscreen = false;
+                // 全屏期间可能换过壁纸/主题，恢复时丢掉旧底色重新采样。
+                TaskbarBackdrop.Invalidate();
+                if (!Visible) { Show(); }
+                Log.Info("全屏应用已退出，挂件恢复显示");
+            }
+
+            return _suppressedByFullscreen;
+        }
+
         private void Render()
         {
+            // 全屏抑制必须在任何 SetWindowPos(HwndTopMost) 之前判定：
+            // 否则挂件会被重新提到置顶层，又盖回游戏画面上。
+            if (ApplyFullscreenSuppression())
+            {
+                return;
+            }
+
             float factor = UiScale.RawFactor(this);
             int barHeight = TaskbarReferenceRenderer.HeightFor(factor);
             string key = BuildInstanceKey(factor, barHeight);
@@ -385,6 +476,7 @@ namespace DeviceBattery
             {
                 _failed = true;
                 _check.Stop();
+                _fullscreenCheck.Stop();
                 DisposeWheel();
                 HideCard();
                 Hide();
@@ -752,6 +844,16 @@ namespace DeviceBattery
         }
 
         protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _fullscreenCheck.Stop();
+                _fullscreenCheck.Dispose();
+            }
+            DisposeCore(disposing);
+        }
+
+        private void DisposeCore(bool disposing)
         {
             if (disposing)
             {

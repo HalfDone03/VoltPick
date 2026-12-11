@@ -14,15 +14,24 @@ namespace DeviceBattery
         /// widgetHasContent 表示挂件真的画出了电量。挂件退化成空占位符时必须把托盘图标放回来，
         /// 否则任务栏和通知区两边都看不到电量，用户会以为程序挂了。
         /// </para>
+        /// <para>
+        /// widgetSuppressed 表示挂件正被全屏应用临时隐藏。这时要把托盘图标放回来，
+        /// 否则全屏期间两边都看不到电量；全屏时任务栏本身也被游戏盖住，
+        /// 多出来的托盘图标不会干扰游戏，退出全屏后挂件恢复、托盘图标再自动隐藏。
+        /// </para>
         /// </summary>
         internal static bool ShowTrayIcon(string displayMode, bool widgetEnabled, bool widgetFailed,
-            bool widgetHasContent)
+            bool widgetHasContent, bool widgetSuppressed)
         {
             if (string.Equals(displayMode, "separate", System.StringComparison.Ordinal))
             {
                 return true;
             }
             if (!widgetEnabled || widgetFailed)
+            {
+                return true;
+            }
+            if (widgetSuppressed)
             {
                 return true;
             }

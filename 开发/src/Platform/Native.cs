@@ -539,6 +539,24 @@ namespace DeviceBattery
             }
         }
 
+        /// <summary>
+        /// 全屏窗口判定允许的像素容差。
+        /// 部分全屏游戏（DX12 独占全屏、无边框全屏）报出来的窗口矩形会比显示器
+        /// 小 1~2px，严格用 &lt;= / &gt;= 比较会漏判，挂件就仍然浮在游戏画面上。
+        /// </summary>
+        private const int FullscreenTolerance = 2;
+
+        /// <summary>
+        /// 前台窗口是否是一个占满整个显示器的应用（全屏游戏、全屏视频等）。
+        /// <para>
+        /// 判定要点：
+        /// 1. 排除桌面本身（Progman / WorkerW）——那不是"应用"；
+        /// 2. 排除主/副任务栏（Shell_TrayWnd / Shell_SecondaryTrayWnd）——任务栏
+        ///    点击时也会成为前台窗口，不排除会误判成全屏；
+        /// 3. 用容差比较，兼容报矩形略小的全屏游戏。
+        /// </para>
+        /// 异常时返回 false（当作"不是全屏"），宁可挂件多显示一次，也不要误隐藏。
+        /// </summary>
         public static bool IsFullscreenAppActive()
         {
             try
@@ -554,7 +572,8 @@ namespace DeviceBattery
                 string cls = className.ToString();
                 if (string.Equals(cls, "Progman", StringComparison.OrdinalIgnoreCase) ||
                     string.Equals(cls, "WorkerW", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(cls, "Shell_TrayWnd", StringComparison.OrdinalIgnoreCase))
+                    string.Equals(cls, "Shell_TrayWnd", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(cls, "Shell_SecondaryTrayWnd", StringComparison.OrdinalIgnoreCase))
                 {
                     return false;
                 }
@@ -574,8 +593,10 @@ namespace DeviceBattery
                 }
 
                 RECT screen = info.rcMonitor;
-                return window.Left <= screen.Left && window.Top <= screen.Top &&
-                       window.Right >= screen.Right && window.Bottom >= screen.Bottom;
+                return window.Left <= screen.Left + FullscreenTolerance &&
+                       window.Top <= screen.Top + FullscreenTolerance &&
+                       window.Right >= screen.Right - FullscreenTolerance &&
+                       window.Bottom >= screen.Bottom - FullscreenTolerance;
             }
             catch (Exception)
             {
