@@ -66,8 +66,10 @@ namespace DeviceBattery
         private Color _backdropRight = Color.Empty;
         // 是否已经成功提交过一次画面。用于判断「窗口还在但内容丢了」的情况。
         private bool _painted;
-        // 是否因全屏应用而被临时隐藏。退出全屏后靠它判断需不需要恢复显示。
-        private bool _suppressedByFullscreen;
+        // 任务栏垂直中线（屏幕坐标），遮挡探测点用它，避免挂件高度变化时落到边缘外。
+        private int _trayMidY;
+        // 是否因任务栏被遮挡而临时隐藏。任务栏重新露出来后靠它判断需不需要恢复。
+        private bool _hiddenByOcclusion;
 
         public TaskbarWidget()
         {
@@ -144,9 +146,9 @@ namespace DeviceBattery
         }
 
         /// <summary>挂件是否正被全屏应用临时隐藏（此时需要把托盘图标放回来兜底）。</summary>
-        public bool SuppressedByFullscreen
+        public bool HiddenByOcclusion
         {
-            get { return _suppressedByFullscreen; }
+            get { return _hiddenByOcclusion; }
         }
 
         public void SetSnapshot(BatterySnapshot snapshot)
@@ -232,77 +234,100 @@ namespace DeviceBattery
         }
 
         /// <summary>
-        /// 全屏应用（游戏、全屏视频）时是否应该把挂件藏起来。
+        /// 任务栏被遮挡时是否应该把挂件藏起来。
         /// <para>
-        /// 挂件是置顶窗口，不隐藏就会浮在游戏画面之上——这是用户打游戏时看到的那块图标。
-        /// 独立成纯函数便于断言，真实的全屏判定由调用方传入。
+        /// 这个软件的定位就是「只在状态栏上显示」，所以判据只有一条：
+        /// 任务栏露着就显示挂件，被盖住就不显示。不需要猜"是不是全屏游戏"——
+        /// 全屏游戏、全屏视频、别的窗口拖过来压住，行为都一致。
         /// </para>
+        /// 独立成纯函数便于断言，真实的任务栏可见性由调用方传入。
         /// </summary>
-        internal static bool ShouldSuppress(bool enabled, bool fullscreenActive)
+        internal static bool ShouldHideForOcclusion(bool enabled, bool taskbarVisible)
         {
-            return enabled && fullscreenActive;
+            return enabled && !taskbarVisible;
         }
 
         /// <summary>
-        /// 全屏判定需要连续命中几次才切换状态（迟滞）。
+        /// 遮挡探测点的横坐标：挂件左边界再往左 5px。
         /// <para>
-        /// 250ms 轮询下，切换前后台、Alt+Tab、游戏启动瞬间的窗口切换都可能让
-        /// 单次判定在 true/false 之间抖一下。不做迟滞的话挂件会一闪一闪。
-        /// 连续 2 次（约 500ms）同向才认，抖动就被滤掉了。
+        /// 必须落在挂件矩形之外，否则 WindowFromPoint 会探到挂件自己
+        /// （实测：挂件占 2260..2305 时，探 2300/2310 返回的是挂件窗口）。
+        /// 左侧那点空隙实测是干净的 Shell_TrayWnd。
         /// </para>
         /// </summary>
-        private const int FullscreenHysteresis = 2;
-
-        // 连续判定为全屏 / 非全屏的次数。
-        private int _fullscreenStreak;
-        private int _windowedStreak;
+        internal static int ProbeXFor(int widgetLeft)
+        {
+            return widgetLeft - 5;
+        }
 
         /// <summary>
-        /// 全屏抑制判定 + 状态切换。返回 true 表示本轮应完全跳过绘制。
+        /// 遮挡判定需要连续命中几次才切换状态（迟滞）。
+        /// <para>
+        /// 250ms 轮询下，拖动窗口划过任务栏、菜单弹开、Alt+Tab 都可能让
+        /// 单次判定在 true/false 之间抖一下。不做迟滞的话挂件会一闪一闪。
+        /// 连续 3 次（约 750ms）同向才认，抖动就被滤掉了。
+        /// 实测 2 次仍有 1~5 秒的不规律切换，加到 3 次后稳定。
+        /// </para>
         /// </summary>
-        private bool ApplyFullscreenSuppression()
+        private const int OcclusionHysteresis = 3;
+
+        // 连续判定为「被遮挡」/「露着」的次数。
+        private int _occludedStreak;
+        private int _visibleStreak;
+
+        /// <summary>
+        /// 遮挡判定 + 状态切换。返回 true 表示本轮应完全跳过绘制。
+        /// </summary>
+        private bool ApplyOcclusionSuppression()
         {
-            bool enabled = AppSettings.Current.HideWidgetInFullscreen;
-            bool fullscreen = enabled && Native.IsFullscreenAppActive();
+            bool enabled = AppSettings.Current.HideWidgetWhenTaskbarHidden;
+            // 探测点：挂件左侧 5px、任务栏垂直中线。
+            // 垂直方向必须取任务栏中线而不是挂件中线——挂件高度随布局变化
+            // （纯数字 40px、带图标也 40px 但基线不同），算出来可能落到任务栏下边缘
+            // 之外，那里 WindowFromPoint 返回 null，会被误判成"被遮挡"而闪一下。
+            int probeY = _trayMidY > 0 ? _trayMidY : _screenY + _height / 2;
+            bool taskbarVisible = !enabled ||
+                Native.IsTaskbarVisibleAt(ProbeXFor(_screenX), probeY);
+            bool hide = ShouldHideForOcclusion(enabled, taskbarVisible);
 
             // 统计同向连续次数，凑够迟滞阈值才真正切换。
-            if (fullscreen)
+            if (hide)
             {
-                _fullscreenStreak++;
-                _windowedStreak = 0;
+                _occludedStreak++;
+                _visibleStreak = 0;
             }
             else
             {
-                _windowedStreak++;
-                _fullscreenStreak = 0;
+                _visibleStreak++;
+                _occludedStreak = 0;
             }
 
-            if (fullscreen && !_suppressedByFullscreen && _fullscreenStreak >= FullscreenHysteresis)
+            if (hide && !_hiddenByOcclusion && _occludedStreak >= OcclusionHysteresis)
             {
-                _suppressedByFullscreen = true;
+                _hiddenByOcclusion = true;
                 // 钩子、悬停卡片、窗口本体一起收掉，避免残留任何可见元素。
                 DisposeWheel();
                 HideCard();
                 if (Visible) { Hide(); }
-                Log.Info("检测到全屏应用，挂件已隐藏");
+                Log.Info("任务栏被遮挡，挂件已隐藏");
             }
-            else if (!fullscreen && _suppressedByFullscreen && _windowedStreak >= FullscreenHysteresis)
+            else if (!hide && _hiddenByOcclusion && _visibleStreak >= OcclusionHysteresis)
             {
-                _suppressedByFullscreen = false;
-                // 全屏期间可能换过壁纸/主题，恢复时丢掉旧底色重新采样。
+                _hiddenByOcclusion = false;
+                // 遮挡期间可能换过壁纸/主题，恢复时丢掉旧底色重新采样。
                 TaskbarBackdrop.Invalidate();
                 if (!Visible) { Show(); }
-                Log.Info("全屏应用已退出，挂件恢复显示");
+                Log.Info("任务栏恢复可见，挂件恢复显示");
             }
 
-            return _suppressedByFullscreen;
+            return _hiddenByOcclusion;
         }
 
         private void Render()
         {
-            // 全屏抑制必须在任何 SetWindowPos(HwndTopMost) 之前判定：
+            // 遮挡判定必须在任何 SetWindowPos(HwndTopMost) 之前：
             // 否则挂件会被重新提到置顶层，又盖回游戏画面上。
-            if (ApplyFullscreenSuppression())
+            if (ApplyOcclusionSuppression())
             {
                 return;
             }
@@ -328,6 +353,7 @@ namespace DeviceBattery
                 NoteFailure();
                 return;
             }
+            _trayMidY = trayRect.Top + (trayRect.Bottom - trayRect.Top) / 2;
             int screenX = trayRect.Left - _width - 10 + AppSettings.Current.TaskbarOffsetX;
             int screenY = trayRect.Top + (trayRect.Bottom - trayRect.Top - _height) / 2;
             // 任务栏设为「自动隐藏」时 TrayNotifyWnd 会被挪到屏幕外（top 变负），

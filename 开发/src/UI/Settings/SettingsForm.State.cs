@@ -37,7 +37,7 @@ namespace DeviceBattery
                 _taskbarWidget.Checked = current.TaskbarWidgetEnabled;
                 _taskbarSingle.Checked = current.TaskbarSingleDevice;
                 _taskbarBrand.Checked = current.TaskbarBrandColors;
-                _taskbarHideFullscreen.Checked = current.HideWidgetInFullscreen;
+                _taskbarHideOccluded.Checked = current.HideWidgetWhenTaskbarHidden;
                 _taskbarOffset.Value = Math.Max(_taskbarOffset.Minimum,
                     Math.Min(_taskbarOffset.Maximum, current.TaskbarOffsetX));
                 UpdateColorButton();
@@ -81,7 +81,7 @@ namespace DeviceBattery
             current.TaskbarWidgetEnabled = _taskbarWidget.Checked;
             current.TaskbarSingleDevice = _taskbarSingle.Checked;
             current.TaskbarBrandColors = _taskbarBrand.Checked;
-            current.HideWidgetInFullscreen = _taskbarHideFullscreen.Checked;
+            current.HideWidgetWhenTaskbarHidden = _taskbarHideOccluded.Checked;
             current.TaskbarOffsetX = (int)_taskbarOffset.Value;
             current.RefreshMinutes = IntervalValue();
             current.PauseWhenIdle = _pauseIdle.Checked;

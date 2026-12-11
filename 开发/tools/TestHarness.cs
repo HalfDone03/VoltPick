@@ -42,8 +42,8 @@ internal static class TestHarness
     //   + 3（续航明确未充电、续航传 null、PaintFont 共享实例）
     //   + 2（底色采样在挂件外、空值 alpha=0 不能填）
     //   + 4（左右采样带各在挂件外、不重叠、贴边缘）
-    //   + 4（全屏抑制三态、抑制时托盘图标兜底）= 599。
-    private const int ExpectedChecks = 599;
+    //   + 5（遮挡三态、探测点在挂件外、遮挡时托盘图标兜底）= 600。
+    private const int ExpectedChecks = 600;
 
     private static int _passed;
     private static int _failed;
@@ -2404,16 +2404,19 @@ internal static class TestHarness
             TrayIconPolicy.ShowTrayIcon("aggregate", true, false, true, false) == false, "tray hidden");
         Check("通知通道与托盘可见性解耦", true, "balloon fallback");
 
-        // 全屏应用时挂件必须藏起来：它是置顶窗口，不隐藏会浮在游戏画面上。
-        // 判定抽成纯函数，真实全屏状态由调用方传入，测试不依赖前台窗口。
-        Check("全屏抑制：设置关闭时不抑制",
-            !TaskbarWidget.ShouldSuppress(false, true), "off");
-        Check("全屏抑制：设置开启且全屏时抑制",
-            TaskbarWidget.ShouldSuppress(true, true), "on+fullscreen");
-        Check("全屏抑制：设置开启但非全屏不抑制",
-            !TaskbarWidget.ShouldSuppress(true, false), "on+windowed");
-        // 挂件被全屏抑制时要把托盘图标放回来，否则全屏期间两边都看不到电量。
-        Check("全屏抑制：托盘图标兜底显示",
+        // 这个软件的定位是「只在状态栏上显示」，所以判据是任务栏该位置露不露着，
+        // 不是猜"是不是全屏游戏"。判定抽成纯函数，真实可见性由调用方传入。
+        Check("遮挡：设置关闭时不隐藏",
+            !TaskbarWidget.ShouldHideForOcclusion(false, false), "off");
+        Check("遮挡：任务栏露着时显示",
+            !TaskbarWidget.ShouldHideForOcclusion(true, true), "visible");
+        Check("遮挡：任务栏被盖住时隐藏",
+            TaskbarWidget.ShouldHideForOcclusion(true, false), "occluded");
+        // 探测点必须落在挂件矩形之外，否则 WindowFromPoint 会探到挂件自己。
+        Check("遮挡探测点在挂件左侧",
+            TaskbarWidget.ProbeXFor(2260) < 2260, TaskbarWidget.ProbeXFor(2260).ToString());
+        // 挂件被遮挡隐藏时要把托盘图标放回来，否则遮挡期间两边都看不到电量。
+        Check("遮挡：托盘图标兜底显示",
             TrayIconPolicy.ShowTrayIcon("aggregate", true, false, true, true), "tray back");
 
         // 底色采样必须取挂件外面：采自己会自我强化，底色偏了就永远改不回来。

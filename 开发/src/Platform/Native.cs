@@ -407,6 +407,15 @@ namespace DeviceBattery
             public POINT(int x, int y) { X = x; Y = y; }
         }
 
+        /// <summary>取窗口的根祖先（顶层窗口）。</summary>
+        private const uint GA_ROOT = 2;
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr WindowFromPoint(POINT point);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
+
         [StructLayout(LayoutKind.Sequential)]
         public struct SIZE
         {
@@ -545,6 +554,47 @@ namespace DeviceBattery
         /// 小 1~2px，严格用 &lt;= / &gt;= 比较会漏判，挂件就仍然浮在游戏画面上。
         /// </summary>
         private const int FullscreenTolerance = 2;
+
+        /// <summary>
+        /// 任务栏在指定屏幕坐标处是否露着（没有被别的窗口盖住）。
+        /// <para>
+        /// 这是挂件「只在状态栏上显示」的本质判据：任务栏露着就显示挂件，
+        /// 被盖住（全屏游戏、全屏视频、别的窗口拖过来压住）就不显示。
+        /// 不需要猜"是不是全屏应用"——任何遮挡都一视同仁。
+        /// </para>
+        /// <para>
+        /// 实现：WindowFromPoint 拿到该点最顶层的窗口，再取根窗口比类名。
+        /// 任务栏是 WS_EX_TOPMOST 的 Shell_TrayWnd，只要它没被更高层级的
+        /// 窗口盖住，这里返回的就是它。
+        /// </para>
+        /// 异常时返回 true（当作露着）：宁可挂件多显示一次，也不要误隐藏——
+        /// 挂件凭空消失比多显示一会儿更让人困惑。
+        /// </summary>
+        public static bool IsTaskbarVisibleAt(int x, int y)
+        {
+            try
+            {
+                IntPtr hit = WindowFromPoint(new POINT(x, y));
+                if (hit == IntPtr.Zero)
+                {
+                    return true;
+                }
+                IntPtr root = GetAncestor(hit, GA_ROOT);
+                if (root == IntPtr.Zero)
+                {
+                    return true;
+                }
+                StringBuilder className = new StringBuilder(128);
+                GetClassName(root, className, className.Capacity);
+                string cls = className.ToString();
+                return string.Equals(cls, "Shell_TrayWnd", StringComparison.OrdinalIgnoreCase) ||
+                       string.Equals(cls, "Shell_SecondaryTrayWnd", StringComparison.OrdinalIgnoreCase);
+            }
+            catch (Exception)
+            {
+                return true;
+            }
+        }
 
         /// <summary>
         /// 前台窗口是否是一个占满整个显示器的应用（全屏游戏、全屏视频等）。

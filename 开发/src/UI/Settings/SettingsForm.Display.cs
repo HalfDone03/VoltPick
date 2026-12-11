@@ -87,7 +87,7 @@ namespace DeviceBattery
             _taskbarWidget = NewCheck("在任务栏时钟旁显示电量（失败自动回退托盘）");
             _taskbarSingle = NewCheck("一次只显示一个设备（悬停滚轮切换）");
             _taskbarBrand = NewCheck("使用品牌色（罗技蓝、雷蛇绿等）");
-            _taskbarHideFullscreen = NewCheck("全屏应用时隐藏挂件（打游戏不挡画面）");
+            _taskbarHideOccluded = NewCheck("任务栏被遮挡时隐藏挂件（打游戏不挡画面）");
             _taskbarOffset = new NumericUpDown();
             _taskbarOffset.Minimum = -300;
             _taskbarOffset.Maximum = 300;
@@ -97,7 +97,7 @@ namespace DeviceBattery
             widget.AddRow(_taskbarWidget);
             widget.AddRow(_taskbarSingle);
             widget.AddRow(_taskbarBrand);
-            widget.AddRow(_taskbarHideFullscreen);
+            widget.AddRow(_taskbarHideOccluded);
             widget.AddRow(NewLabel("距通知区偏移(px)", 120), _taskbarOffset);
             _display.Add(widget);
 

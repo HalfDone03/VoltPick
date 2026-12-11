@@ -62,8 +62,9 @@ namespace DeviceBattery
         public bool TaskbarSingleDevice = true;
         public bool TaskbarBrandColors = false;
         public int TaskbarOffsetX = 0;
-        // 全屏应用（游戏、全屏视频）时隐藏挂件。挂件是置顶窗口，不隐藏会浮在游戏画面上。
-        public bool HideWidgetInFullscreen = true;
+        // 任务栏被遮挡（全屏游戏、全屏视频、别的窗口压住）时隐藏挂件。
+        // 挂件是置顶窗口，不隐藏就会浮在遮挡物之上；这软件的定位是「只在状态栏上显示」。
+        public bool HideWidgetWhenTaskbarHidden = true;
         // 只回报电压的设备（ZOWIE）默认按「读不到」处理；用户显式开启后才按标定档位换算。
         public bool AllowVoltageEstimate = false;
         public bool PanelPositionSaved = false;
@@ -1000,7 +1001,7 @@ namespace DeviceBattery
             Current.TaskbarSingleDevice = GetBool(root, "taskbarSingleDevice", true);
             Current.TaskbarBrandColors = GetBool(root, "taskbarBrandColors", false);
             Current.TaskbarOffsetX = GetInt(root, "taskbarOffsetX", 0);
-            Current.HideWidgetInFullscreen = GetBool(root, "hideWidgetInFullscreen", true);
+            Current.HideWidgetWhenTaskbarHidden = GetBool(root, "hideWidgetWhenTaskbarHidden", true);
             Current.AllowVoltageEstimate = GetBool(root, "allowVoltageEstimate", false);
             Current.PanelPositionSaved = GetBool(root, "panelPositionSaved", false);
             Current.PanelX = GetInt(root, "panelX", 0);
@@ -1150,7 +1151,7 @@ namespace DeviceBattery
             root["taskbarSingleDevice"] = Current.TaskbarSingleDevice;
             root["taskbarBrandColors"] = Current.TaskbarBrandColors;
             root["taskbarOffsetX"] = Current.TaskbarOffsetX;
-            root["hideWidgetInFullscreen"] = Current.HideWidgetInFullscreen;
+            root["hideWidgetWhenTaskbarHidden"] = Current.HideWidgetWhenTaskbarHidden;
             root["allowVoltageEstimate"] = Current.AllowVoltageEstimate;
             root["panelPositionSaved"] = Current.PanelPositionSaved;
             root["panelX"] = Current.PanelX;
