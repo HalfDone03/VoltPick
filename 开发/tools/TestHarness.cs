@@ -48,7 +48,10 @@ internal static class TestHarness
     //         占位符变化、损坏历史另存备份与原文件保留、保存失败可感知、窗口过滤
     //         六项、通知通道解耦修正、占位符非占位符区分）= 622。
     //   + 5（卡片明细行：在线/离线/异常无读数均不崩，正常读数与读数带错误仍带更新时间/原因）= 627。
-    private const int ExpectedChecks = 627;
+//   + 2（文字墨迹掩码可取非空、重复取仍稳定；顺带覆盖 MakeMask 的位图句柄释放）= 629。
+//   + 2（窗口图标是副本而非共享实例、关闭窗口后共享图标仍可用）= 631。
+//   + 2（通知图标取到独立副本、临时通知图标释放后共享小图标仍可用）= 633。
+    private const int ExpectedChecks = 633;
 
     private static int _passed;
     private static int _failed;
@@ -1361,14 +1364,30 @@ internal static class TestHarness
 
         Console.WriteLine();
         Console.WriteLine("=== 窗口图标 ===");
-        // 标题栏图标只能从 exe 里取（build.ps1 的 /win32icon 把 app.ico 打进去），
-        // 所以这里钉两件事：图标取得回来、Apply 之后窗口用的是同一个对象而不是每次新做一份。
+        // 标题栏图标只能从 exe 里取（build.ps1 的 /win32icon 把 app.ico 打进去）。
+        // 这里钉三件事：图标取得回来、Apply 给的是独立副本而不是共享静态实例、
+        // 窗口关闭后共享图标不受影响——Form 关闭会 Dispose 自己持有的 Icon。
         Check("AppIcon.Window 不为空", AppIcon.Window != null, "icon");
         Check("AppIcon.Small 不为空", AppIcon.Small != null, "small icon");
         System.Windows.Forms.Form iconProbe = new System.Windows.Forms.Form();
         AppIcon.Apply(iconProbe);
-        Check("窗口套上了程序图标", object.ReferenceEquals(iconProbe.Icon, AppIcon.Window), "form.Icon");
+        Icon appliedIcon = iconProbe.Icon;
+        Check("窗口套上了程序图标", appliedIcon != null && appliedIcon.Width > 0,
+            appliedIcon == null ? "null" : appliedIcon.Width + "px");
+        Check("窗口图标是副本而非共享实例", !object.ReferenceEquals(appliedIcon, AppIcon.Window),
+            "form.Icon");
         iconProbe.Dispose();
+        Check("关闭窗口后共享图标仍可用", AppIcon.Window != null && AppIcon.Window.Width > 0,
+            "shared icon");
+        Icon balloonClone = TrayApp.CloneForNotifyIcon(AppIcon.Small);
+        Check("通知图标取到独立副本", balloonClone != null && !object.ReferenceEquals(balloonClone, AppIcon.Small),
+            "balloon icon");
+        if (balloonClone != null)
+        {
+            balloonClone.Dispose();
+        }
+        Check("临时通知图标释放后共享小图标仍可用", AppIcon.Small != null && AppIcon.Small.Width > 0,
+            "small icon");
         DeviceState clone = mouse.Clone();
         clone.LastReading.Percent = 10;
         Check("克隆不共享读数", mouse.PercentOrZero == 45, mouse.PercentOrZero.ToString());
@@ -1927,6 +1946,18 @@ internal static class TestHarness
         Check("命中区间定位第 0 台", TaskbarStripRenderer.HitTest(empty, 20) == 0, "hit0");
         Check("命中区间定位第 1 台", TaskbarStripRenderer.HitTest(empty, 60) == 1, "hit1");
         Check("区间外返回 -1", TaskbarStripRenderer.HitTest(empty, 45) == -1, "gap");
+
+        IntPtr textFont = TaskbarStripRenderer.GetFont(12, 400, "Segoe UI", "Segoe UI");
+        TaskbarStripRenderer.Mask mask = TaskbarStripRenderer.MakeMask("88%", textFont, true);
+        Check("文字墨迹可取且非空", mask.Width > 0 && mask.Height > 0 &&
+            mask.Alpha.Length == mask.Width * mask.Height, "w=" + mask.Width + " h=" + mask.Height);
+        bool repeated = true;
+        for (int rep = 0; rep < 8 && repeated; rep++)
+        {
+            TaskbarStripRenderer.Mask again = TaskbarStripRenderer.MakeMask("88%", textFont, true);
+            repeated = again.Width == mask.Width && again.Height == mask.Height && again.Alpha.Length > 0;
+        }
+        Check("重复取墨迹仍可用（位图句柄释放不破坏结果）", repeated, "rep");
 
         // 托盘图标：16px 用「设备图形 + 右侧竖直电量条」，24px 以上用「图形 + 数字」。
         DeviceCategory[] allCats = new DeviceCategory[]

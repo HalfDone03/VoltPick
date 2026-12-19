@@ -130,53 +130,61 @@ namespace DeviceBattery
                     return empty;
                 }
                 byte[] buffer = new byte[w * h * 4];
-                IntPtr bits = GCHandle.Alloc(buffer, GCHandleType.Pinned).AddrOfPinnedObject();
-                using (Bitmap section = new Bitmap(w, h, w * 4, PixelFormat.Format32bppArgb, bits))
+                GCHandle handle = GCHandle.Alloc(buffer, GCHandleType.Pinned);
+                try
                 {
-                    using (Graphics sg = Graphics.FromImage(section))
+                    IntPtr bits = handle.AddrOfPinnedObject();
+                    using (Bitmap section = new Bitmap(w, h, w * 4, PixelFormat.Format32bppArgb, bits))
                     {
-                        sg.Clear(darkOnLight ? Color.White : Color.Black);
-                        IntPtr sdc = sg.GetHdc();
-                        IntPtr oldF = SelectObject(sdc, font);
-                        TextOutW(sdc, 4, 4, text, text.Length);
-                        GdiFlush();
-                        SelectObject(sdc, oldF);
-                        sg.ReleaseHdc(sdc);
-                    }
-                    // 找墨迹边界
-                    int x0 = w, y0 = h, x1 = -1, y1 = -1;
-                    byte[] coverage = new byte[w * h];
-                    for (int y = 0; y < h; y++)
-                    {
-                        for (int x = 0; x < w; x++)
+                        using (Graphics sg = Graphics.FromImage(section))
                         {
-                            int p = (y * w + x) * 4;
-                            int avg = (buffer[p] + buffer[p + 1] + buffer[p + 2]) / 3;
-                            int cov = darkOnLight ? 255 - avg : avg;
-                            if (cov > 0)
+                            sg.Clear(darkOnLight ? Color.White : Color.Black);
+                            IntPtr sdc = sg.GetHdc();
+                            IntPtr oldF = SelectObject(sdc, font);
+                            TextOutW(sdc, 4, 4, text, text.Length);
+                            GdiFlush();
+                            SelectObject(sdc, oldF);
+                            sg.ReleaseHdc(sdc);
+                        }
+                        // 找墨迹边界
+                        int x0 = w, y0 = h, x1 = -1, y1 = -1;
+                        byte[] coverage = new byte[w * h];
+                        for (int y = 0; y < h; y++)
+                        {
+                            for (int x = 0; x < w; x++)
                             {
-                                coverage[y * w + x] = (byte)cov;
-                                x0 = Math.Min(x0, x); x1 = Math.Max(x1, x);
-                                y0 = Math.Min(y0, y); y1 = Math.Max(y1, y);
+                                int p = (y * w + x) * 4;
+                                int avg = (buffer[p] + buffer[p + 1] + buffer[p + 2]) / 3;
+                                int cov = darkOnLight ? 255 - avg : avg;
+                                if (cov > 0)
+                                {
+                                    coverage[y * w + x] = (byte)cov;
+                                    x0 = Math.Min(x0, x); x1 = Math.Max(x1, x);
+                                    y0 = Math.Min(y0, y); y1 = Math.Max(y1, y);
+                                }
                             }
                         }
-                    }
-                    if (x1 < 0)
-                    {
-                        return empty;
-                    }
-                    Mask mask = new Mask();
-                    mask.Width = x1 - x0 + 1;
-                    mask.Height = y1 - y0 + 1;
-                    mask.Alpha = new byte[mask.Width * mask.Height];
-                    for (int y = 0; y < mask.Height; y++)
-                    {
-                        for (int x = 0; x < mask.Width; x++)
+                        if (x1 < 0)
                         {
-                            mask.Alpha[y * mask.Width + x] = coverage[(y0 + y) * w + x0 + x];
+                            return empty;
                         }
+                        Mask mask = new Mask();
+                        mask.Width = x1 - x0 + 1;
+                        mask.Height = y1 - y0 + 1;
+                        mask.Alpha = new byte[mask.Width * mask.Height];
+                        for (int y = 0; y < mask.Height; y++)
+                        {
+                            for (int x = 0; x < mask.Width; x++)
+                            {
+                                mask.Alpha[y * mask.Width + x] = coverage[(y0 + y) * w + x0 + x];
+                            }
+                        }
+                        return mask;
                     }
-                    return mask;
+                }
+                finally
+                {
+                    handle.Free();
                 }
             }
         }

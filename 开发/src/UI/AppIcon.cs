@@ -73,12 +73,17 @@ namespace DeviceBattery
             }
         }
 
-        /// <summary>把 exe 自带的图标套到窗口上。取不到就保持 WinForms 默认图标，不抛。</summary>
+        /// <summary>
+        /// 把 exe 自带的图标套到窗口上。取不到就保持 WinForms 默认图标，不抛。
+        /// 注意必须给副本：Window 是进程内共享的静态对象，而 Form 关闭时会 Dispose
+        /// 它持有的 Icon。直接把共享实例赋给窗口，第一个关掉的二级页就会把共享图标
+        /// 一起销毁，后面其它窗口和托盘图标用到的就是已释放的图标。
+        /// </summary>
         internal static void Apply(Form form)
         {
             if (form == null) return;
             Icon icon = Window;
-            if (icon != null) form.Icon = icon;
+            if (icon != null) form.Icon = (Icon)icon.Clone();
         }
     }
 }

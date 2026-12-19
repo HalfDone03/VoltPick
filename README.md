@@ -299,6 +299,9 @@ Windows 11 把新图标收进了 `^`。打开「任务栏设置 → 其他系统
 - 优化历史页 30 秒刷新：采样没变化时不重建设备下拉；ATK 型号按接收器序列号缓存，发现时不再每轮唤醒鼠标。
 - 修复 `--once` 在只读 exe 目录时的输出回退。
 - 修复设备卡片明细行在读数为空时抛空引用、导致整张卡片不绘制（消失）的问题：现在空读数也写明「未检测到 / 读取中」等状态，不抛异常。
+- 修复任务栏条文字墨迹渲染每次调用泄漏一个固定（pinned）位图句柄的问题：改为 `try/finally` 释放，长时间运行不再累积句柄与钉住的内存。
+- 修复窗口/托盘共用同一图标实例：`AppIcon.Apply` 现在给窗口一份副本，托盘通知图标也用克隆，避免任一窗口或临时通知图标关闭时把共享图标一起释放、导致其它窗口标题栏图标失效。
+- 修复托盘被挂件隐藏时临时通知图标直接共用（未克隆）程序小图标：关闭临时图标会把它一并释放，现统一取副本。
 
 ### v1.0
 
@@ -329,7 +332,7 @@ powershell -ExecutionPolicy Bypass -File .\test.ps1
 ```
 
 - `build.ps1` 用系统自带的 .NET Framework 4.8 `csc.exe`，不需要安装 SDK；源码在 `src/**`，新增 `.cs` 放进 `src` 即参与编译，没有 csproj。
-- `test.ps1` 会先重建 exe，再跑 **627 条断言 + 5 个冒烟程序**（托盘、历史、面板滚动、报文探测）；断言条数由 `tools/TestHarness.cs` 的 `ExpectedChecks` 核对，少跑一条也算失败。
+- `test.ps1` 会先重建 exe，再跑 **633 条断言 + 5 个冒烟程序**（托盘、历史、面板滚动、报文探测）；断言条数由 `tools/TestHarness.cs` 的 `ExpectedChecks` 核对，少跑一条也算失败。
 - 编译使用 `/warn:4 /warnaserror+`：零警告是交付门槛。
 - 手动工具：`tools/MakeIcon.cs` 生成 `assets/app.ico`，`tools/PerfCheck.cs` 量页面耗时，`tools/CompatCheck.cs` 查运行环境；它们不参与 `build.ps1`/`test.ps1`。
 - 构建前先结束正在运行的 `VoltPick`，否则 exe 被锁会报 `error CS0016`：
@@ -356,5 +359,3 @@ Get-Process -Name 'VoltPick' -ErrorAction SilentlyContinue | ForEach-Object { $_
    - 你期望是什么
    - 能否稳定复现
    - 设备型号和连接方式（USB / 2.4G / 蓝牙 LE / 经典蓝牙）
-
-诊断文本已经包含版本、系统、蓝牙状态、配置路径和每台设备的读数状态，能省掉大部分来回确认。日志默认在 `%LOCALAPPDATA%\VoltPick\logs\tray.log`；如果设备完全读不到，可以用诊断里的「报文探测…」或 `--listen VID:PID` 附一份只读报告。

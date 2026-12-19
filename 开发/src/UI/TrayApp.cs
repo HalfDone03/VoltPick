@@ -1287,12 +1287,22 @@ namespace DeviceBattery
             if (_balloonTray == null)
             {
                 _balloonTray = new NotifyIcon();
-                _balloonTray.Icon = _tray.Icon ?? AppIcon.Small;
+                // NotifyIcon 关闭时会 Dispose 自己持有的 Icon，所以不能直接共用 _tray 的
+                // 图标实例，否则这个临时图标一撤，正式托盘图标也跟着失效。
+                // 兜底也不能直接给 AppIcon.Small：它同样是进程内共享的静态图标，
+                // 这里拿到的临时图标被 Dispose 时会把它一并销毁。一律给副本。
+                _balloonTray.Icon = CloneForNotifyIcon(_tray.Icon)
+                    ?? CloneForNotifyIcon(AppIcon.Small);
                 _balloonTray.Text = "VoltPick";
                 _balloonTray.Visible = true;
                 Log.Info("托盘图标被挂件隐藏，已建立临时通知图标用于弹提醒");
             }
             return _balloonTray;
+        }
+        /// <summary>通知图标要用独立副本：NotifyIcon 关闭时会 Dispose 它持有的 Icon。</summary>
+        internal static Icon CloneForNotifyIcon(Icon source)
+        {
+            return source == null ? null : (Icon)source.Clone();
         }
 
         /// <summary>挂件重新显示、托盘图标要藏起来时，把临时通知图标撤掉。</summary>
