@@ -418,9 +418,27 @@ namespace DeviceBattery
             catch (Exception ex)
             {
                 Log.Error("读取电量历史失败：" + ex.Message);
+                // 损坏的历史先另存一份，再回默认值重新生成。备份失败只记日志，
+                // 绝不能因此去覆盖原文件——原文件是唯一能抢救的数据。
+                string corrupt = BuildCorruptBackupPath(path, DateTime.Now);
+                try
+                {
+                    File.Copy(path, corrupt, true);
+                    Log.Info("已把损坏的电量历史另存为：" + corrupt);
+                }
+                catch (Exception copyError)
+                {
+                    Log.Error("损坏历史备份失败（原文件保留）：" + copyError.Message);
+                }
                 _data = new BatteryHistoryData();
             }
             return _data;
+        }
+
+        /// <summary>损坏历史的另存路径：带时间戳，避免和上一次备份互相覆盖。</summary>
+        internal static string BuildCorruptBackupPath(string path, DateTime now)
+        {
+            return path + ".corrupt-" + now.ToString("yyyyMMdd-HHmmss");
         }
 
         private static BatteryHistorySeries FindSeries(BatteryHistoryData data, string id)

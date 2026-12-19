@@ -59,9 +59,7 @@ namespace DeviceBattery
                 rightColor = fallback;
                 return;
             }
-            if (_cachedLeft != Color.Empty &&
-                _cachedWidth == width && _cachedHeight == height &&
-                _cachedLeftX == left &&
+            if (_cachedLeft != Color.Empty && CacheMatchesPosition(left, width, height) &&
                 (DateTime.Now - _cachedAt) < CacheLifetime)
             {
                 leftColor = _cachedLeft;
@@ -94,6 +92,15 @@ namespace DeviceBattery
             _cachedLeftX = left;
             leftColor = sampleLeft;
             rightColor = sampleRight;
+        }
+
+        /// <summary>
+        /// 底色缓存是否命中当前挂件位置/尺寸。缓存必须把位置和尺寸都算进判据，
+        /// 否则挂件挪到任务栏另一侧时还会沿用旧位置的颜色，色块对不上。
+        /// </summary>
+        internal static bool CacheMatchesPosition(int left, int width, int height)
+        {
+            return _cachedWidth == width && _cachedHeight == height && _cachedLeftX == left;
         }
 
         /// <summary>兼容旧调用：取一个代表色（左右两端的中位）。</summary>

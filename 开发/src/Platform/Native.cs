@@ -407,15 +407,6 @@ namespace DeviceBattery
             public POINT(int x, int y) { X = x; Y = y; }
         }
 
-        /// <summary>取窗口的根祖先（顶层窗口）。</summary>
-        private const uint GA_ROOT = 2;
-
-        [DllImport("user32.dll")]
-        private static extern IntPtr WindowFromPoint(POINT point);
-
-        [DllImport("user32.dll")]
-        private static extern IntPtr GetAncestor(IntPtr hWnd, uint flags);
-
         [StructLayout(LayoutKind.Sequential)]
         public struct SIZE
         {
@@ -446,23 +437,41 @@ namespace DeviceBattery
 
         public static bool TryGetTrayRect(out RECT rect)
         {
-            rect = new RECT();
+            IntPtr taskbar;
+            RECT taskbarRect;
+            return TryGetTaskbarGeometry(out taskbar, out taskbarRect, out rect);
+        }
+
+        /// <summary>
+        /// 同时返回任务栏窗口和两块矩形：整条任务栏用于遮挡判定，右侧通知区用于挂件锚点。
+        /// 任务栏被全屏程序隐藏或尚未创建时会失败，调用方把它当作可恢复的暂不可用。
+        /// </summary>
+        public static bool TryGetTaskbarGeometry(out IntPtr taskbar, out RECT taskbarRect, out RECT notifyRect)
+        {
+            taskbar = IntPtr.Zero;
+            taskbarRect = new RECT();
+            notifyRect = new RECT();
             try
             {
-                IntPtr tray = FindWindow("Shell_TrayWnd", null);
-                if (tray == IntPtr.Zero)
+                taskbar = FindWindow("Shell_TrayWnd", null);
+                if (taskbar == IntPtr.Zero || !IsWindow(taskbar) || !IsWindowVisible(taskbar))
                 {
+                    taskbar = IntPtr.Zero;
                     return false;
                 }
-                IntPtr notify = FindWindowEx(tray, IntPtr.Zero, "TrayNotifyWnd", null);
-                if (notify == IntPtr.Zero)
+                IntPtr notify = FindWindowEx(taskbar, IntPtr.Zero, "TrayNotifyWnd", null);
+                if (notify == IntPtr.Zero || !GetWindowRect(taskbar, out taskbarRect) ||
+                    !GetWindowRect(notify, out notifyRect))
                 {
+                    taskbar = IntPtr.Zero;
                     return false;
                 }
-                return GetWindowRect(notify, out rect);
+                return taskbarRect.Right > taskbarRect.Left && taskbarRect.Bottom > taskbarRect.Top &&
+                       notifyRect.Right > notifyRect.Left && notifyRect.Bottom > notifyRect.Top;
             }
             catch (Exception)
             {
+                taskbar = IntPtr.Zero;
                 return false;
             }
         }
@@ -555,44 +564,107 @@ namespace DeviceBattery
         /// </summary>
         private const int FullscreenTolerance = 2;
 
+
+        private const uint GW_HWNDNEXT = 2;
+        private const int DwmwaCloaked = 14;
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetTopWindow(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern IntPtr GetWindow(IntPtr hWnd, uint uCmd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsWindowVisible(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern bool IsIconic(IntPtr hWnd);
+
+        [DllImport("user32.dll")]
+        private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
+
+        [DllImport("kernel32.dll")]
+        private static extern uint GetCurrentProcessId();
+
+        [DllImport("dwmapi.dll")]
+        private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
+
         /// <summary>
-        /// 任务栏在指定屏幕坐标处是否露着（没有被别的窗口盖住）。
-        /// <para>
-        /// 这是挂件「只在状态栏上显示」的本质判据：任务栏露着就显示挂件，
-        /// 被盖住（全屏游戏、全屏视频、别的窗口拖过来压住）就不显示。
-        /// 不需要猜"是不是全屏应用"——任何遮挡都一视同仁。
-        /// </para>
-        /// <para>
-        /// 实现：WindowFromPoint 拿到该点最顶层的窗口，再取根窗口比类名。
-        /// 任务栏是 WS_EX_TOPMOST 的 Shell_TrayWnd，只要它没被更高层级的
-        /// 窗口盖住，这里返回的就是它。
-        /// </para>
-        /// 异常时返回 true（当作露着）：宁可挂件多显示一次，也不要误隐藏——
-        /// 挂件凭空消失比多显示一会儿更让人困惑。
+        /// 判断一个顶层窗口是否会把自己的像素压在挂件上。纯函数，便于断言过滤规则。
+        /// 本进程的窗口（挂件、卡片、面板、菜单）必须忽略，否则挂件会被自己挡住。
         /// </summary>
-        public static bool IsTaskbarVisibleAt(int x, int y)
+        internal static bool WindowBlocksWidget(bool visible, bool iconic, bool cloaked,
+            uint windowPid, uint ownPid, RECT windowRect, RECT widgetRect)
+        {
+            if (!visible || iconic || cloaked || windowPid == ownPid)
+            {
+                return false;
+            }
+            if (windowRect.Right <= windowRect.Left || windowRect.Bottom <= windowRect.Top ||
+                widgetRect.Right <= widgetRect.Left || widgetRect.Bottom <= widgetRect.Top)
+            {
+                return false;
+            }
+            return windowRect.Left < widgetRect.Right && windowRect.Right > widgetRect.Left &&
+                   windowRect.Top < widgetRect.Bottom && windowRect.Bottom > widgetRect.Top;
+        }
+
+        private static bool IsCloaked(IntPtr hwnd)
         {
             try
             {
-                IntPtr hit = WindowFromPoint(new POINT(x, y));
-                if (hit == IntPtr.Zero)
+                int cloaked;
+                if (DwmGetWindowAttribute(hwnd, DwmwaCloaked, out cloaked, sizeof(int)) == 0)
                 {
-                    return true;
+                    return cloaked != 0;
                 }
-                IntPtr root = GetAncestor(hit, GA_ROOT);
-                if (root == IntPtr.Zero)
-                {
-                    return true;
-                }
-                StringBuilder className = new StringBuilder(128);
-                GetClassName(root, className, className.Capacity);
-                string cls = className.ToString();
-                return string.Equals(cls, "Shell_TrayWnd", StringComparison.OrdinalIgnoreCase) ||
-                       string.Equals(cls, "Shell_SecondaryTrayWnd", StringComparison.OrdinalIgnoreCase);
             }
             catch (Exception)
             {
-                return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 从顶层开始沿 z-order 向下找到任务栏；途中与本进程挂件矩形相交的可见顶层窗口就是遮挡者。
+        /// 返回 false 表示任务栏不在 z-order 链上（暂时无法判断），不是「被遮挡」。
+        /// </summary>
+        public static bool TryIsWidgetOccluded(IntPtr taskbar, RECT widgetRect, out bool occluded)
+        {
+            occluded = false;
+            try
+            {
+                if (taskbar == IntPtr.Zero || !IsWindow(taskbar))
+                {
+                    return false;
+                }
+                uint ownPid = GetCurrentProcessId();
+                IntPtr current = GetTopWindow(IntPtr.Zero);
+                for (int guard = 0; current != IntPtr.Zero && guard < 8192; guard++)
+                {
+                    if (current == taskbar)
+                    {
+                        return true;
+                    }
+                    RECT windowRect;
+                    uint windowPid = 0;
+                    if (GetWindowRect(current, out windowRect))
+                    {
+                        GetWindowThreadProcessId(current, out windowPid);
+                        if (WindowBlocksWidget(IsWindowVisible(current), IsIconic(current),
+                            IsCloaked(current), windowPid, ownPid, windowRect, widgetRect))
+                        {
+                            occluded = true;
+                            return true;
+                        }
+                    }
+                    current = GetWindow(current, GW_HWNDNEXT);
+                }
+                return false;
+            }
+            catch (Exception)
+            {
+                return false;
             }
         }
 

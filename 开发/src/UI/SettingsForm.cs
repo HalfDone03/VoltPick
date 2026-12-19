@@ -188,6 +188,19 @@ namespace DeviceBattery
         /// <summary>关窗时记住用户拖出来的窗口大小。</summary>
         protected override void OnFormClosing(FormClosingEventArgs e)
         {
+            // 有未应用/未保存的改动时先问一句，别让取消或关窗把改动悄悄丢掉。
+            if (_dirty && e.CloseReason == System.Windows.Forms.CloseReason.UserClosing)
+            {
+                DialogResult discard = MessageBox.Show(this,
+                    "设置还没有保存，确定要关闭吗？", "VoltPick",
+                    MessageBoxButtons.YesNo, MessageBoxIcon.Question);
+                if (discard != DialogResult.Yes)
+                {
+                    e.Cancel = true;
+                    base.OnFormClosing(e);
+                    return;
+                }
+            }
             // 只有用户真的拖过窗口才记住大小。原来无条件写一遍，
             // 构造里一看到「存过尺寸」就把窗口当成用户定过尺寸，
             // 按页签内容自动定高从第二次打开设置窗口起就永久失效了。

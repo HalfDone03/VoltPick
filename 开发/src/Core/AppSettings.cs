@@ -205,10 +205,15 @@ namespace DeviceBattery
             }
         }
 
-        public static void Save()
+        /// <summary>
+        /// 保存设置并报告是否成功。设置页需要区分「已落盘」与「写不进去」，
+        /// 不能只在 catch 里记日志然后照常标记已保存。
+        /// </summary>
+        internal static bool TrySave(out string error)
         {
             lock (Gate)
             {
+                error = null;
                 try
                 {
                     string path = SettingsPath;
@@ -243,9 +248,19 @@ namespace DeviceBattery
                 }
                 catch (Exception ex)
                 {
+                    error = ex.Message;
                     Log.Error("设置保存失败：" + ex.Message);
+                    return false;
                 }
+                return true;
             }
+        }
+
+        /// <summary>保存设置：失败只记录日志，调用方若需要知道结果请用 TrySave。</summary>
+        public static void Save()
+        {
+            string error;
+            TrySave(out error);
         }
 
         public static void ResetToDefaults()
@@ -1000,8 +1015,8 @@ namespace DeviceBattery
             }
             Current.TaskbarSingleDevice = GetBool(root, "taskbarSingleDevice", true);
             Current.TaskbarBrandColors = GetBool(root, "taskbarBrandColors", false);
-            Current.TaskbarOffsetX = GetInt(root, "taskbarOffsetX", 0);
-            Current.HideWidgetWhenTaskbarHidden = GetBool(root, "hideWidgetWhenTaskbarHidden", true);
+            Current.TaskbarOffsetX = NormalizeTaskbarOffset(GetInt(root, "taskbarOffsetX", 0));
+            Current.HideWidgetWhenTaskbarHidden = ReadHideWidgetSetting(root);
             Current.AllowVoltageEstimate = GetBool(root, "allowVoltageEstimate", false);
             Current.PanelPositionSaved = GetBool(root, "panelPositionSaved", false);
             Current.PanelX = GetInt(root, "panelX", 0);
@@ -1222,6 +1237,31 @@ namespace DeviceBattery
                 return 10;
             }
             return Clamp(minutes, 1, 1440);
+        }
+
+        /// <summary>
+        /// 挂件横向偏移夹到设置页滑块允许的范围内（-300..300）。
+        /// 手工把 settings.json 改出超范围值后，下一次保存就该把它压回合法值，
+        /// 否则任务栏几何减偏移会算出一个挂件自己都够不着的坐标。
+        /// </summary>
+        internal static int NormalizeTaskbarOffset(int px)
+        {
+            return Clamp(px, -300, 300);
+        }
+
+        /// <summary>
+        /// 读取遮挡隐藏开关：优先新键 hideWidgetWhenTaskbarHidden，
+        /// 旧配置只写过 hideWidgetInFullscreen 时按它迁移，都没有才用默认 true。
+        /// 新键一旦存在就永远以新键为准，绝不再拿旧键覆盖用户当前的选择。
+        /// </summary>
+        internal static bool ReadHideWidgetSetting(Dictionary<string, object> root)
+        {
+            object value;
+            if (root != null && root.TryGetValue("hideWidgetWhenTaskbarHidden", out value))
+            {
+                return GetBool(root, "hideWidgetWhenTaskbarHidden", true);
+            }
+            return GetBool(root, "hideWidgetInFullscreen", true);
         }
 
         /// <summary>

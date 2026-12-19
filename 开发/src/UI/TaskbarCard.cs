@@ -24,6 +24,11 @@ namespace DeviceBattery
         private const int DesignWidth = 344;
         private const int DesignPad = 14;
         private const int DesignRadius = 10;
+        /// <summary>卡片的扩展窗口样式：工具窗口 + 不抢焦点，两者缺一不可。</summary>
+        internal static int NoActivateToolStyle
+        {
+            get { return 0x08000000 | 0x00000080; }
+        }
         /// <summary>标签列宽度：按最长的标签实测，避免「最后更新」被截成「最后...」。</summary>
         private static readonly string[] KeyValueLabels = new string[]
         {
@@ -73,10 +78,9 @@ namespace DeviceBattery
             get
             {
                 CreateParams parameters = base.CreateParams;
-                parameters.ExStyle |= 0x00000080;  // WS_EX_TOOLWINDOW：不进 Alt+Tab
-                // WS_EX_NOACTIVATE：悬停卡片不能抢焦点，否则挂件一失焦就触发收起，
-                // 卡片刚出来就被自己关掉。
-                parameters.ExStyle |= 0x08000000;
+                // WS_EX_TOOLWINDOW：不进 Alt+Tab；WS_EX_NOACTIVATE：不抢焦点，
+                // 否则挂件一失焦就触发收起，卡片刚出来就被自己关掉。
+                parameters.ExStyle |= NoActivateToolStyle;
                 parameters.ClassStyle |= 0x00020000; // CS_DROPSHADOW
                 return parameters;
             }

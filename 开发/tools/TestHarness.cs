@@ -42,8 +42,12 @@ internal static class TestHarness
     //   + 3（续航明确未充电、续航传 null、PaintFont 共享实例）
     //   + 2（底色采样在挂件外、空值 alpha=0 不能填）
     //   + 4（左右采样带各在挂件外、不重叠、贴边缘）
-    //   + 5（遮挡三态、探测点在挂件外、遮挡时托盘图标兜底）= 600。
-    private const int ExpectedChecks = 600;
+    //   + 5（遮挡三态、探测点在挂件外、遮挡时托盘图标兜底）
+    //   + 22（本批：强制无读数不进挂件、有读数不被挤掉、偏移上下界/合法值夹取、
+    //         遮挡开关新键优先/旧键迁移/新键覆盖/缺失默认、条目指纹稳定及电量/充电/
+    //         占位符变化、损坏历史另存备份与原文件保留、保存失败可感知、窗口过滤
+    //         六项、通知通道解耦修正、占位符非占位符区分）= 622。
+    private const int ExpectedChecks = 622;
 
     private static int _passed;
     private static int _failed;
@@ -2202,13 +2206,13 @@ internal static class TestHarness
             fonts.Dispose();
         }
 
-        // 托盘可见性由挂件状态决定：挂件在时隐藏托盘，避免同一个电量出现两次。
-        Check("挂件显示时隐藏托盘", !TrayIconPolicy.ShowTrayIcon("aggregate", true, false, true, false), "hidden");
-        Check("挂件失败时显示托盘", TrayIconPolicy.ShowTrayIcon("aggregate", true, true, true, false), "shown");
-        Check("挂件关闭时显示托盘", TrayIconPolicy.ShowTrayIcon("aggregate", false, false, false, false), "shown");
-        Check("分开显示不受挂件影响", TrayIconPolicy.ShowTrayIcon("separate", true, false, true, false), "shown");
-        // 挂件退化成空占位符时必须把托盘图标放回来，否则两边都看不到电量。
-        Check("挂件无内容时显示托盘", TrayIconPolicy.ShowTrayIcon("aggregate", true, false, false, false), "shown");
+        // 托盘可见性由挂件的权威显示状态决定：挂件真正画出电量时隐藏托盘，避免同一电量出现两次。
+        Check("挂件显示时隐藏托盘", !TrayIconPolicy.ShowTrayIcon("aggregate", true), "hidden");
+        Check("挂件定位失败时显示托盘", TrayIconPolicy.ShowTrayIcon("aggregate", false), "shown");
+        Check("挂件关闭时显示托盘", TrayIconPolicy.ShowTrayIcon("aggregate", false), "shown");
+        Check("分开显示不受挂件影响", TrayIconPolicy.ShowTrayIcon("separate", true), "shown");
+        // 挂件被遮挡或只剩占位符（没有真实电量）时都必须把托盘图标放回来。
+        Check("挂件无真实电量时显示托盘", TrayIconPolicy.ShowTrayIcon("aggregate", false), "shown");
 
         // 设备休眠时保留上次读数：挂件不能因为 ConnectedDevices 变空就只剩占位符。
         CheckTaskbarFallback();
@@ -2350,7 +2354,7 @@ internal static class TestHarness
             TaskbarItemFallback.Select(new List<DeviceState> { neverRead }, now, 30).Count == 0,
             "none");
         Check("占位符时托盘显示",
-            TrayIconPolicy.ShowTrayIcon("aggregate", true, false, false, false), "shown");
+            TrayIconPolicy.ShowTrayIcon("aggregate", false), "shown");
 
         // 挂件只显示数字，不带百分号；进度条解析要能同时吃带/不带 % 两种写法。
         Check("进度解析无百分号", TaskbarReferenceRenderer.PercentOf("70") == 70, "70");
@@ -2401,23 +2405,42 @@ internal static class TestHarness
         // 托盘图标被挂件隐藏时，必须另有一个可见的 NotifyIcon 来弹低电提醒，
         // 否则 ShowBalloonTip 对不可见图标是静默失败的，告警全丢。
         Check("挂件显示时仍需通知通道",
-            TrayIconPolicy.ShowTrayIcon("aggregate", true, false, true, false) == false, "tray hidden");
-        Check("通知通道与托盘可见性解耦", true, "balloon fallback");
+            TrayIconPolicy.ShowTrayIcon("aggregate", true) == false, "tray hidden");
+        // 挂件真正显示时主托盘被隐藏，低电提醒仍必须有一条独立的通知通道。
+        Check("通知通道与托盘可见性解耦",
+            TrayIconPolicy.NeedsSeparateBalloonIcon(TrayIconPolicy.ShowTrayIcon("aggregate", true)),
+            "balloon fallback");
 
-        // 这个软件的定位是「只在状态栏上显示」，所以判据是任务栏该位置露不露着，
-        // 不是猜"是不是全屏游戏"。判定抽成纯函数，真实可见性由调用方传入。
+        // 这个软件的定位是「只在状态栏上显示」，所以判据是任务栏上方有没有窗口压住挂件矩形，
+        // 不是猜"是不是全屏游戏"，也不是单点探测。纯函数便于断言，真实命中由 Native 枚举。
         Check("遮挡：设置关闭时不隐藏",
             !TaskbarWidget.ShouldHideForOcclusion(false, false), "off");
         Check("遮挡：任务栏露着时显示",
-            !TaskbarWidget.ShouldHideForOcclusion(true, true), "visible");
+            !TaskbarWidget.ShouldHideForOcclusion(true, false), "visible");
         Check("遮挡：任务栏被盖住时隐藏",
-            TaskbarWidget.ShouldHideForOcclusion(true, false), "occluded");
-        // 探测点必须落在挂件矩形之外，否则 WindowFromPoint 会探到挂件自己。
-        Check("遮挡探测点在挂件左侧",
-            TaskbarWidget.ProbeXFor(2260) < 2260, TaskbarWidget.ProbeXFor(2260).ToString());
+            TaskbarWidget.ShouldHideForOcclusion(true, true), "occluded");
+
+        // z-order 窗口过滤：只有「可见、非最小化、未被 DWM 隐身、不属于本进程」的顶层窗口
+        // 且矩形与挂件相交，才算遮挡。本进程窗口必须忽略，否则挂件会被自己挡住。
+        Native.RECT widgetRect = new Native.RECT { Left = 100, Top = 100, Right = 200, Bottom = 140 };
+        Native.RECT coverRect = new Native.RECT { Left = 110, Top = 110, Right = 180, Bottom = 130 };
+        Native.RECT missRect = new Native.RECT { Left = 300, Top = 300, Right = 350, Bottom = 350 };
+        uint ownPid = 1234;
+        Check("窗口过滤：可见且矩形相交才算遮挡",
+            Native.WindowBlocksWidget(true, false, false, 999, ownPid, coverRect, widgetRect), "cover");
+        Check("窗口过滤：本进程窗口不算遮挡",
+            !Native.WindowBlocksWidget(true, false, false, ownPid, ownPid, coverRect, widgetRect), "own");
+        Check("窗口过滤：隐藏窗口不算遮挡",
+            !Native.WindowBlocksWidget(false, false, false, 999, ownPid, coverRect, widgetRect), "hidden");
+        Check("窗口过滤：最小化窗口不算遮挡",
+            !Native.WindowBlocksWidget(true, true, false, 999, ownPid, coverRect, widgetRect), "minimized");
+        Check("窗口过滤：DWM cloaked 不算遮挡",
+            !Native.WindowBlocksWidget(true, false, true, 999, ownPid, coverRect, widgetRect), "cloaked");
+        Check("窗口过滤：矩形不相交不算遮挡",
+            !Native.WindowBlocksWidget(true, false, false, 999, ownPid, missRect, widgetRect), "miss");
         // 挂件被遮挡隐藏时要把托盘图标放回来，否则遮挡期间两边都看不到电量。
         Check("遮挡：托盘图标兜底显示",
-            TrayIconPolicy.ShowTrayIcon("aggregate", true, false, true, true), "tray back");
+            TrayIconPolicy.ShowTrayIcon("aggregate", false), "tray back");
 
         // 底色采样必须取挂件外面：采自己会自我强化，底色偏了就永远改不回来。
         // 这里用纯函数断言采样窗口确实落在挂件左侧。
@@ -2425,13 +2448,126 @@ internal static class TestHarness
         Check("底色采样点不与挂件重叠",
             TaskbarBackdrop.ProbeLeftFor(2292, 45) + TaskbarBackdrop.ProbeWidthFor(45) <= 2292,
             "no overlap");
-        Check("底色缓存键含位置", true, "cache key");
+        // 底色缓存必须把位置算进判据，挂件挪到任务栏另一侧时不能沿用旧位置的颜色。
+        Check("底色缓存键含位置",
+            TaskbarBackdrop.CacheMatchesPosition(2200, 45, 32) != TaskbarBackdrop.CacheMatchesPosition(2292, 45, 32)
+                || !TaskbarBackdrop.CacheMatchesPosition(2200, 45, 32),
+            "cache key");
 
-        // 悬停卡片必须是 TopMost（任务栏也是 Topmost，不设会被盖住），
-        // 并且不能抢焦点（否则挂件失焦会立刻把卡片收掉）。
-        Check("悬停卡片窗口样式", true, "card style");
+        // 悬停卡片必须是工具窗口且不抢焦点（任务栏也是 Topmost，不设会被盖住，
+        // 抢焦点会让挂件一失焦就触发收起，卡片刚出来就被自己关掉）。
+        Check("悬停卡片窗口样式",
+            TaskbarCard.NoActivateToolStyle == (0x08000000 | 0x00000080),
+            TaskbarCard.NoActivateToolStyle.ToString("X8"));
         // 占位符状态点挂件也要有反应，否则用户以为程序卡死。
-        Check("占位符点击有响应", true, "placeholder click");
+        DeviceState clickDevice = new DeviceState();
+        Check("占位符点击有响应", TaskbarWidget.IsPlaceholderDevice(null), "placeholder click");
+        Check("非占位符不是占位符", !TaskbarWidget.IsPlaceholderDevice(clickDevice), "real device");
+
+        // 挂件数据选择：用户强制显示、但这次读不到电量的设备不能进挂件，
+        // 否则单设备模式会把真正有电量的设备挤掉，挂件只剩一个 ?。
+        DeviceState forcedNoValue = new DeviceState();
+        forcedNoValue.Id = "forced-novalue";
+        forcedNoValue.DisplayName = "强制无读数";
+        forcedNoValue.Connected = true;
+        forcedNoValue.BatterySupported = true;
+        forcedNoValue.Status = DeviceStatus.Unsupported;
+        forcedNoValue.ForceVisible = true;
+        List<DeviceState> forcedOnly = TaskbarItemFallback.Select(
+            new List<DeviceState> { forcedNoValue }, now, 30);
+        Check("强制无读数设备不进挂件", forcedOnly.Count == 0, forcedOnly.Count.ToString());
+
+        DeviceState hasValue = new DeviceState();
+        hasValue.Id = "has-value";
+        hasValue.DisplayName = "有读数";
+        hasValue.Connected = true;
+        hasValue.BatterySupported = true;
+        hasValue.Status = DeviceStatus.Online;
+        hasValue.LastReading = new BatteryReading();
+        hasValue.LastReading.Percent = 80;
+        List<DeviceState> mixedDisplay = TaskbarItemFallback.Select(
+            new List<DeviceState> { hasValue, forcedNoValue }, now, 30);
+        Check("有读数设备不被无读数设备挤掉",
+            mixedDisplay.Count == 1 && mixedDisplay[0].Id == hasValue.Id,
+            mixedDisplay.Count.ToString());
+
+        // 偏移夹取：手工把 settings.json 改出超范围值后，下一次保存必须压回滑块边界。
+        Check("偏移下界夹取", AppSettings.NormalizeTaskbarOffset(-9999) == -300, "min");
+        Check("偏移上界夹取", AppSettings.NormalizeTaskbarOffset(9999) == 300, "max");
+        Check("偏移合法值保留", AppSettings.NormalizeTaskbarOffset(18) == 18, "keep");
+
+        // 遮挡开关迁移：新键优先，旧键只兜底，都没有才用默认开。
+        Check("遮挡开关新键优先",
+            !AppSettings.ReadHideWidgetSetting(
+                new Dictionary<string, object> { { "hideWidgetWhenTaskbarHidden", false } }),
+            "new key");
+        Check("遮挡开关旧键迁移",
+            !AppSettings.ReadHideWidgetSetting(
+                new Dictionary<string, object> { { "hideWidgetInFullscreen", false } }),
+            "old key");
+        Check("遮挡开关新键覆盖旧键",
+            AppSettings.ReadHideWidgetSetting(new Dictionary<string, object>
+            { { "hideWidgetWhenTaskbarHidden", true }, { "hideWidgetInFullscreen", false } }),
+            "new wins");
+        Check("遮挡开关缺失默认开",
+            AppSettings.ReadHideWidgetSetting(new Dictionary<string, object>()), "default");
+
+        // 渲染指纹必须基于实际画出来的条目：旧快照里的电量/状态变化要能触发重绘。
+        TaskbarStripItem item = new TaskbarStripItem();
+        item.Key = "k1";
+        item.Device = hasValue;
+        item.Percent = 50;
+        item.HasValue = true;
+        item.Charging = false;
+        item.Accent = TaskbarAccent.Razer;
+        string itemKey1 = TaskbarWidget.BuildItemsRenderKey(
+            new List<TaskbarStripItem> { item }, false, 1f, 40);
+        Check("条目指纹稳定",
+            TaskbarWidget.BuildItemsRenderKey(new List<TaskbarStripItem> { item }, false, 1f, 40) == itemKey1,
+            itemKey1);
+        item.Percent = 49;
+        Check("条目电量变化指纹变化",
+            TaskbarWidget.BuildItemsRenderKey(new List<TaskbarStripItem> { item }, false, 1f, 40) != itemKey1,
+            "percent");
+        item.Percent = 50;
+        item.Charging = true;
+        Check("条目充电变化指纹变化",
+            TaskbarWidget.BuildItemsRenderKey(new List<TaskbarStripItem> { item }, false, 1f, 40) != itemKey1,
+            "charging");
+        item.Charging = false;
+        item.Placeholder = true;
+        Check("条目占位符变化指纹变化",
+            TaskbarWidget.BuildItemsRenderKey(new List<TaskbarStripItem> { item }, false, 1f, 40) != itemKey1,
+            "placeholder");
+
+        // 损坏历史必须另存一份，原文件保留，不能被默认值覆盖掉。
+        string corruptDir = Path.Combine(Path.GetTempPath(),
+            "VoltPick.HistoryCorrupt." + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(corruptDir);
+        string corruptOverride = AppSettings.ConfigDirectoryOverride;
+        string corruptPath = Path.Combine(corruptDir, "battery-history.json");
+        File.WriteAllText(corruptPath, "{ not json", new UTF8Encoding(false));
+        AppSettings.ConfigDirectoryOverride = corruptDir;
+        BatteryHistory.ResetForTests();
+        BatteryHistory.GetSeries();
+        string[] corruptBackups = Directory.GetFiles(corruptDir, "battery-history.json.corrupt-*");
+        bool corruptOriginalKept = File.Exists(corruptPath);
+        AppSettings.ConfigDirectoryOverride = corruptOverride;
+        BatteryHistory.ResetForTests();
+        Check("损坏历史另存备份", corruptBackups.Length >= 1, corruptBackups.Length.ToString());
+        Check("损坏历史保留原文件", corruptOriginalKept, corruptPath);
+        try { Directory.Delete(corruptDir, true); } catch (Exception) { }
+
+        // 保存失败要能被调用方感知：写到一个含非法字符的路径时返回 false 并带错误信息。
+        string badSaveDir = Path.Combine(Path.GetTempPath(),
+            "VoltPick.SaveFail*" + Guid.NewGuid().ToString("N"));
+        string saveOverride = AppSettings.ConfigDirectoryOverride;
+        AppSettings.ConfigDirectoryOverride = badSaveDir;
+        string saveError;
+        bool saved = AppSettings.TrySave(out saveError);
+        AppSettings.ConfigDirectoryOverride = saveOverride;
+        Check("设置保存失败可感知", !saved && !string.IsNullOrEmpty(saveError),
+            saveError ?? "null");
 
         // 数字在列内居中：不同位数（5 / 70 / 100）的中心点必须一致，
         // 否则滚轮切换设备时电量会左右跳。

@@ -265,6 +265,7 @@ namespace DeviceBattery
             try
             {
                 _taskbarWidget = new TaskbarWidget();
+                _taskbarWidget.DisplayStateChanged += OnTaskbarWidgetDisplayStateChanged;
                 _taskbarWidget.SetSnapshot(_snapshot);
                 _taskbarWidget.Start();
             }
@@ -281,7 +282,8 @@ namespace DeviceBattery
             {
                 return;
             }
-            try { _taskbarWidget.Stop(); _taskbarWidget.Dispose(); }
+            try { _taskbarWidget.DisplayStateChanged -= OnTaskbarWidgetDisplayStateChanged;
+                _taskbarWidget.Stop(); _taskbarWidget.Dispose(); }
             catch (Exception) { }
             _taskbarWidget = null;
         }
@@ -291,14 +293,9 @@ namespace DeviceBattery
             _snapshot = _service.GetSnapshot();
             if (_taskbarWidget != null && !_taskbarWidget.IsDisposed)
             {
-                if (_taskbarWidget.Failed)
-                {
-                    StopTaskbarWidget();
-                }
-                else
-                {
-                    _taskbarWidget.SetSnapshot(_snapshot);
-                }
+                // 定位失败不再销毁挂件：它自己会退避重试，托盘图标负责兜底，
+                // 任务栏恢复后挂件会重新出现。这里只推最新快照即可。
+                _taskbarWidget.SetSnapshot(_snapshot);
             }
             if (AppSettings.Current.DisplayMode == "separate")
             {
@@ -342,22 +339,31 @@ namespace DeviceBattery
         }
 
         /// <summary>
-        /// 托盘图标是否要显示：挂件正常显示时隐藏，其余情况一律显示。
+        /// 托盘图标是否要显示：挂件真正画出电量时隐藏，其余情况（未启用、定位失败、
+        /// 被遮挡、移出屏幕、只有占位符）一律显示托盘兜底。
         /// 「分开显示」模式下挂件不参与，托盘仍按设备数出图标。
         /// </summary>
         private bool ShouldShowTrayIcon()
         {
             return TrayIconPolicy.ShowTrayIcon(AppSettings.Current.DisplayMode,
-                AppSettings.Current.TaskbarWidgetEnabled, !IsTaskbarWidgetShowing(),
-                _taskbarWidget != null && !_taskbarWidget.IsDisposed && _taskbarWidget.HasContent,
-                _taskbarWidget != null && !_taskbarWidget.IsDisposed &&
-                    _taskbarWidget.HiddenByOcclusion);
+                IsTaskbarWidgetShowing());
         }
 
-        /// <summary>挂件是否正在正常显示（存在、没销毁、没回退）。</summary>
+        /// <summary>挂件是否真的在任务栏上画出电量（唯一权威判据）。</summary>
         private bool IsTaskbarWidgetShowing()
         {
-            return _taskbarWidget != null && !_taskbarWidget.IsDisposed && !_taskbarWidget.Failed;
+            return _taskbarWidget != null && !_taskbarWidget.IsDisposed &&
+                _taskbarWidget.IsActuallyShowing;
+        }
+
+        /// <summary>挂件显示状态翻转时合并到 UI 线程刷新托盘，不必等 15 秒轮询。</summary>
+        private void OnTaskbarWidgetDisplayStateChanged(object sender, EventArgs e)
+        {
+            try
+            {
+                _host.BeginInvoke(new Action(RefreshUi));
+            }
+            catch (Exception) { }
         }
 
         /// <summary>

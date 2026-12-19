@@ -24,10 +24,10 @@ namespace DeviceBattery
         private const uint SWP_NOMOVE = 0x0002;
         private const int CheckMs = 1000;
         // 全屏切换要快速响应：250ms 内挂件就该从游戏画面上消失。
-        private const int FullscreenCheckMs = 250;
+        private const int VisibilityCheckMs = 250;
 
         private readonly Timer _check = new Timer();
-        private readonly Timer _fullscreenCheck = new Timer();
+        private readonly Timer _visibilityCheck = new Timer();
         private BatterySnapshot _snapshot;
         private IntPtr _lastTrayHandle = IntPtr.Zero;
         private DateTime _firstFailure = DateTime.MinValue;
@@ -66,10 +66,13 @@ namespace DeviceBattery
         private Color _backdropRight = Color.Empty;
         // 是否已经成功提交过一次画面。用于判断「窗口还在但内容丢了」的情况。
         private bool _painted;
-        // 任务栏垂直中线（屏幕坐标），遮挡探测点用它，避免挂件高度变化时落到边缘外。
-        private int _trayMidY;
         // 是否因任务栏被遮挡而临时隐藏。任务栏重新露出来后靠它判断需不需要恢复。
         private bool _hiddenByOcclusion;
+        // 任务栏这次不可用不是永久失败：保留计时器，退避后重试定位。
+        private int _retryDelaySeconds = 1;
+        private DateTime _nextRetryAt = DateTime.MinValue;
+        // 只记录真正显示「有内容的挂件」这一条状态，供托盘显示策略使用。
+        private bool _reportedShowing;
 
         public TaskbarWidget()
         {
@@ -85,10 +88,9 @@ namespace DeviceBattery
             ClientSize = new Size(_width, _height);
             _check.Interval = CheckMs;
             _check.Tick += delegate { Reposition(); };
-            // 全屏检测单独用一个更快的定时器：主轮询 1 秒一次（定位/布局够用），
-            // 但全屏切换必须尽快响应，否则切进游戏后挂件会多浮在画面上最多 1 秒。
-            _fullscreenCheck.Interval = FullscreenCheckMs;
-            _fullscreenCheck.Tick += delegate { Reposition(); };
+            // 可见性用更快的定时器，遮挡/恢复不必等主轮询的 1 秒。
+            _visibilityCheck.Interval = VisibilityCheckMs;
+            _visibilityCheck.Tick += delegate { Reposition(); };
             _light = Theme.IsSystemTaskbarDark() == false;
             // 不透明底色：命中测试正常，文字还能吃到 GDI 的 ClearType。
             BackColor = Theme.TaskbarPlate(_light);
@@ -108,10 +110,20 @@ namespace DeviceBattery
 
         protected override bool ShowWithoutActivation { get { return true; } }
 
+        /// <summary>定位暂时不可用、正以托盘图标兜底。它不再意味着计时器停止或对象应被销毁。</summary>
         public bool Failed { get { return _failed; } }
         internal TaskbarStripLayout CurrentLayout { get { return _layout; } }
         internal bool IsLight { get { return _light; } }
         internal int CurrentIndex { get { return _currentIndex; } }
+
+        /// <summary>唯一权威的托盘判据：有真实读数、没失败、没被遮挡/移出屏幕、窗口确实可见。</summary>
+        public bool IsActuallyShowing
+        {
+            get { return _hasContent && !_failed && !_hiddenByOcclusion && Visible; }
+        }
+
+        /// <summary>显示状态翻转时通知 TrayApp 立即重算托盘，不依赖 15 秒 UI 轮询。</summary>
+        public event EventHandler DisplayStateChanged;
 
         public void Start()
         {
@@ -119,24 +131,27 @@ namespace DeviceBattery
             _renderKey = null;
             _lastX = int.MinValue;
             _lastY = int.MinValue;
+            _failed = false;
+            _firstFailure = DateTime.MinValue;
+            _retryDelaySeconds = 1;
+            _nextRetryAt = DateTime.MinValue;
             ReadSettings();
             RefreshItems();
-            // 分层窗口必须是顶层窗口：SetParent 到 Shell_TrayWnd 后
-            // UpdateLayeredWindow 的屏幕坐标会被父窗口再偏移一次，像素也合成不出来。
-            Show();
-            Reposition();
+            // 必须先拿到有效任务栏几何、可见性和遮挡结果再 Show；
+            // 否则会在 (0,0) 或屏幕顶部闪一个窗口，自动隐藏任务栏时还会残留。
             _check.Start();
-            _fullscreenCheck.Start();
-            InstallWheel();
+            _visibilityCheck.Start();
+            Reposition();
         }
 
         public void Stop()
         {
             _check.Stop();
-            _fullscreenCheck.Stop();
+            _visibilityCheck.Stop();
             DisposeWheel();
             HideCard();
-            Hide();
+            if (Visible) { Hide(); }
+            NotifyDisplayStateIfChanged();
         }
 
         /// <summary>挂件现在是否画得出真实电量（含变淡的上次读数）。</summary>
@@ -145,42 +160,48 @@ namespace DeviceBattery
             get { return _hasContent; }
         }
 
-        /// <summary>挂件是否正被全屏应用临时隐藏（此时需要把托盘图标放回来兜底）。</summary>
+        /// <summary>挂件是否因任务栏被遮挡而临时隐藏（仍由托盘图标兜底）。</summary>
         public bool HiddenByOcclusion
         {
             get { return _hiddenByOcclusion; }
         }
 
+        private void NotifyDisplayStateIfChanged()
+        {
+            bool showing = IsActuallyShowing;
+            if (showing == _reportedShowing) { return; }
+            _reportedShowing = showing;
+            EventHandler handler = DisplayStateChanged;
+            if (handler == null) { return; }
+            try { handler(this, EventArgs.Empty); }
+            catch (Exception ex) { Log.Warn("同步挂件显示状态失败：" + ex.Message); }
+        }
+
         public void SetSnapshot(BatterySnapshot snapshot)
         {
             _snapshot = snapshot;
-            // 每秒都会进来一次；先比渲染指纹，没变就整段跳过，
-            // 避免每秒重建 items、重装钩子、重算布局。
-            float factor = UiScale.RawFactor(this);
-            string key = BuildInstanceKey(factor, TaskbarReferenceRenderer.HeightFor(factor));
-            if (_check.Enabled && string.Equals(key, _renderKey, StringComparison.Ordinal) &&
-                _layout != null && _width > 0)
-            {
-                return;
-            }
+            // 必须每次重建选择：没有连接设备时挂件画的是 TaskbarItemFallback 的旧读数，
+            // 旧指纹只看 ConnectedDevices 会永远不变化，30 分钟过期和名称/电量更新都追不上。
             RefreshItems();
             if (_check.Enabled)
             {
                 Render();
-                InstallWheel();
             }
+            NotifyDisplayStateIfChanged();
         }
 
-        /// <summary>设置页应用后刷新开关/单设备/品牌色。</summary>
+        /// <summary>设置页应用后刷新开关/单设备/品牌色；若正处于重试间隔，这次立即重试。</summary>
         internal void RefreshSettings()
         {
             ReadSettings();
             RefreshItems();
             _renderKey = null;
-            if (_check.Enabled && !_failed)
+            _lastX = int.MinValue;
+            _lastY = int.MinValue;
+            if (_check.Enabled)
             {
-                Render();
-                InstallWheel();
+                _nextRetryAt = DateTime.MinValue;
+                Reposition();
             }
         }
 
@@ -199,8 +220,9 @@ namespace DeviceBattery
         {
             base.WndProc(ref m);
             if (m.Msg == Native.TaskbarCreatedMessage && m.Result == IntPtr.Zero &&
-                _check.Enabled && !_failed)
+                _check.Enabled)
             {
+                _nextRetryAt = DateTime.MinValue;
                 Reposition();
                 return;
             }
@@ -214,59 +236,48 @@ namespace DeviceBattery
 
         private void Reposition()
         {
-            Native.RECT trayRect;
-            IntPtr tray = Native.FindWindow("Shell_TrayWnd", null);
-            if (tray == IntPtr.Zero || !Native.IsWindow(tray) ||
-                !Native.TryGetTrayRect(out trayRect) ||
-                trayRect.Right <= trayRect.Left || trayRect.Bottom <= trayRect.Top)
+            if (_failed && DateTime.Now < _nextRetryAt) { return; }
+            Native.RECT taskbarRect;
+            Native.RECT notifyRect;
+            IntPtr taskbar;
+            if (!Native.TryGetTaskbarGeometry(out taskbar, out taskbarRect, out notifyRect))
             {
                 NoteFailure();
                 return;
             }
-            if (_lastTrayHandle != tray || trayRect.Bottom - trayRect.Top != _height)
+            if (_lastTrayHandle != taskbar || taskbarRect.Bottom - taskbarRect.Top != _height)
             {
                 _light = Theme.IsSystemTaskbarDark() == false;
             }
-            _lastTrayHandle = tray;
+            bool wasFailed = _failed;
+            _lastTrayHandle = taskbar;
             _firstFailure = DateTime.MinValue;
             _failed = false;
+            _retryDelaySeconds = 1;
+            _nextRetryAt = DateTime.MinValue;
+            if (wasFailed)
+            {
+                Log.Info("任务栏已恢复，挂件重新定位");
+                TaskbarBackdrop.Invalidate();
+            }
             Render();
         }
 
+
         /// <summary>
-        /// 任务栏被遮挡时是否应该把挂件藏起来。
-        /// <para>
-        /// 这个软件的定位就是「只在状态栏上显示」，所以判据只有一条：
-        /// 任务栏露着就显示挂件，被盖住就不显示。不需要猜"是不是全屏游戏"——
-        /// 全屏游戏、全屏视频、别的窗口拖过来压住，行为都一致。
-        /// </para>
-        /// 独立成纯函数便于断言，真实的任务栏可见性由调用方传入。
+        /// 任务栏被遮挡时是否应藏起挂件。纯函数便于断言，遮挡结果由调用方做矩形命中枚举得到。
+        /// 注意这里不再做单点探测：遮挡是整块矩形覆盖问题，不是某个坐标点的问题。
         /// </summary>
-        internal static bool ShouldHideForOcclusion(bool enabled, bool taskbarVisible)
+        internal static bool ShouldHideForOcclusion(bool enabled, bool occluded)
         {
-            return enabled && !taskbarVisible;
+            return enabled && occluded;
         }
 
         /// <summary>
-        /// 遮挡探测点的横坐标：挂件左边界再往左 5px。
+        /// 遮挡判定需要连续几次「露着」才恢复（迟滞）。隐藏立即生效，避免全屏窗口刚盖住就闪一下。
         /// <para>
-        /// 必须落在挂件矩形之外，否则 WindowFromPoint 会探到挂件自己
-        /// （实测：挂件占 2260..2305 时，探 2300/2310 返回的是挂件窗口）。
-        /// 左侧那点空隙实测是干净的 Shell_TrayWnd。
-        /// </para>
-        /// </summary>
-        internal static int ProbeXFor(int widgetLeft)
-        {
-            return widgetLeft - 5;
-        }
-
-        /// <summary>
-        /// 遮挡判定需要连续命中几次才切换状态（迟滞）。
-        /// <para>
-        /// 250ms 轮询下，拖动窗口划过任务栏、菜单弹开、Alt+Tab 都可能让
-        /// 单次判定在 true/false 之间抖一下。不做迟滞的话挂件会一闪一闪。
-        /// 连续 3 次（约 750ms）同向才认，抖动就被滤掉了。
-        /// 实测 2 次仍有 1~5 秒的不规律切换，加到 3 次后稳定。
+        /// 250ms 轮询下，拖动窗口划过任务栏、菜单弹开、Alt+Tab 都可能让单次判定抖动。
+        /// 连续 3 次（约 750ms）同向才认，抖动就被滤掉。隐藏则不等迟滞，一次命中就收掉。
         /// </para>
         /// </summary>
         private const int OcclusionHysteresis = 3;
@@ -276,61 +287,65 @@ namespace DeviceBattery
         private int _visibleStreak;
 
         /// <summary>
-        /// 遮挡判定 + 状态切换。返回 true 表示本轮应完全跳过绘制。
+        /// 用矩形负责的方式判定挂件是否被任务栏上方的顶层窗口遮挡。返回 true 表示本轮应跳过绘制。
+        /// 任务栏本身无效（不在 z-order 里）算暂时不可用，交由调用方触发重试，而不是遮挡。
         /// </summary>
-        private bool ApplyOcclusionSuppression()
+        private bool ApplyOcclusionSuppression(IntPtr taskbar, int x, int y, int width, int height)
         {
-            bool enabled = AppSettings.Current.HideWidgetWhenTaskbarHidden;
-            // 探测点：挂件左侧 5px、任务栏垂直中线。
-            // 垂直方向必须取任务栏中线而不是挂件中线——挂件高度随布局变化
-            // （纯数字 40px、带图标也 40px 但基线不同），算出来可能落到任务栏下边缘
-            // 之外，那里 WindowFromPoint 返回 null，会被误判成"被遮挡"而闪一下。
-            int probeY = _trayMidY > 0 ? _trayMidY : _screenY + _height / 2;
-            bool taskbarVisible = !enabled ||
-                Native.IsTaskbarVisibleAt(ProbeXFor(_screenX), probeY);
-            bool hide = ShouldHideForOcclusion(enabled, taskbarVisible);
-
-            // 统计同向连续次数，凑够迟滞阈值才真正切换。
-            if (hide)
+            if (!AppSettings.Current.HideWidgetWhenTaskbarHidden)
+            {
+                _occludedStreak = 0;
+                _visibleStreak++;
+                if (_hiddenByOcclusion && _visibleStreak >= OcclusionHysteresis)
+                {
+                    _hiddenByOcclusion = false;
+                    TaskbarBackdrop.Invalidate();
+                    if (!Visible) { Show(); }
+                    Log.Info("任务栏恢复可见，挂件恢复显示");
+                    NotifyDisplayStateIfChanged();
+                }
+                return _hiddenByOcclusion;
+            }
+            Native.RECT widgetRect = new Native.RECT
+            {
+                Left = x, Top = y, Right = x + width, Bottom = y + height
+            };
+            bool occluded = false;
+            // 任务栏在 z-order 里找不到时返回 false（未知），按未遮挡继续显示；
+            // 真正的定位失败由 Reposition 的 TryGetTaskbarGeometry 负责触发重试。
+            if (Native.TryIsWidgetOccluded(taskbar, widgetRect, out occluded) && occluded)
             {
                 _occludedStreak++;
                 _visibleStreak = 0;
+                if (!_hiddenByOcclusion && _occludedStreak >= 1)
+                {
+                    // 钩子、悬停卡片、窗口本体一起收掉，避免残留任何可见元素。
+                    _hiddenByOcclusion = true;
+                    DisposeWheel();
+                    HideCard();
+                    if (Visible) { Hide(); }
+                    Log.Info("任务栏被遮挡，挂件已隐藏");
+                    NotifyDisplayStateIfChanged();
+                }
+                return true;
             }
-            else
-            {
-                _visibleStreak++;
-                _occludedStreak = 0;
-            }
-
-            if (hide && !_hiddenByOcclusion && _occludedStreak >= OcclusionHysteresis)
-            {
-                _hiddenByOcclusion = true;
-                // 钩子、悬停卡片、窗口本体一起收掉，避免残留任何可见元素。
-                DisposeWheel();
-                HideCard();
-                if (Visible) { Hide(); }
-                Log.Info("任务栏被遮挡，挂件已隐藏");
-            }
-            else if (!hide && _hiddenByOcclusion && _visibleStreak >= OcclusionHysteresis)
+            _occludedStreak = 0;
+            _visibleStreak++;
+            if (_hiddenByOcclusion && _visibleStreak >= OcclusionHysteresis)
             {
                 _hiddenByOcclusion = false;
                 // 遮挡期间可能换过壁纸/主题，恢复时丢掉旧底色重新采样。
                 TaskbarBackdrop.Invalidate();
                 if (!Visible) { Show(); }
                 Log.Info("任务栏恢复可见，挂件恢复显示");
+                NotifyDisplayStateIfChanged();
             }
-
             return _hiddenByOcclusion;
         }
 
         private void Render()
         {
-            // 遮挡判定必须在任何 SetWindowPos(HwndTopMost) 之前：
-            // 否则挂件会被重新提到置顶层，又盖回游戏画面上。
-            if (ApplyOcclusionSuppression())
-            {
-                return;
-            }
+            if (_failed && DateTime.Now < _nextRetryAt) { return; }
 
             float factor = UiScale.RawFactor(this);
             int barHeight = TaskbarReferenceRenderer.HeightFor(factor);
@@ -347,23 +362,38 @@ namespace DeviceBattery
                 _renderKey = key;
             }
 
-            Native.RECT trayRect;
-            if (!Native.TryGetTrayRect(out trayRect))
+            Native.RECT taskbarRect;
+            Native.RECT notifyRect;
+            IntPtr taskbar;
+            if (!Native.TryGetTaskbarGeometry(out taskbar, out taskbarRect, out notifyRect))
             {
                 NoteFailure();
                 return;
             }
-            _trayMidY = trayRect.Top + (trayRect.Bottom - trayRect.Top) / 2;
-            int screenX = trayRect.Left - _width - 10 + AppSettings.Current.TaskbarOffsetX;
-            int screenY = trayRect.Top + (trayRect.Bottom - trayRect.Top - _height) / 2;
+            if (_lastTrayHandle != taskbar || taskbarRect.Bottom - taskbarRect.Top != _height)
+            {
+                _light = Theme.IsSystemTaskbarDark() == false;
+            }
+            _lastTrayHandle = taskbar;
+            int screenX = notifyRect.Left - _width - 10 + AppSettings.Current.TaskbarOffsetX;
+            int screenY = notifyRect.Top + (notifyRect.Bottom - notifyRect.Top - _height) / 2;
             // 任务栏设为「自动隐藏」时 TrayNotifyWnd 会被挪到屏幕外（top 变负），
             // 跟着算出来的坐标会把挂件放到看不见的地方，看起来就是"挂件消失了"。
-            // 这种情况直接不显示，等任务栏滑回来再画。
+            // 这种情况直接不显示，托盘图标会兜底，等任务栏滑回来再画。
             if (!IsOnScreen(screenX, screenY))
             {
                 // 已经画过一次才允许隐藏：启动瞬间任务栏可能还没就位，
                 // 那时 Hide 会造成一帧闪烁，看起来像闪一下就不见了。
+                DisposeWheel();
+                HideCard();
                 if (_painted && Visible) { Hide(); }
+                NotifyDisplayStateIfChanged();
+                return;
+            }
+            // 遮挡判定必须在任何 SetWindowPos(HwndTopMost) 之前：
+            // 否则挂件会被重新提到置顶层，又盖回游戏画面上。
+            if (ApplyOcclusionSuppression(taskbar, screenX, screenY, _width, _height))
+            {
                 return;
             }
             if (!Visible) { Show(); }
@@ -390,6 +420,8 @@ namespace DeviceBattery
                     RefreshBackdrop();
                     Invalidate();
                 }
+                InstallWheel();
+                RefreshHoverCard();
                 return;
             }
             _lastX = x;
@@ -401,6 +433,8 @@ namespace DeviceBattery
             {
                 _wheel.SetBounds(WidgetBounds());
             }
+            InstallWheel();
+            RefreshHoverCard();
             if (needCompose)
             {
                 Invalidate();
@@ -443,13 +477,54 @@ namespace DeviceBattery
 
         private string BuildInstanceKey(float factor, int barHeight)
         {
-            return BuildRenderKey(_snapshot, _light, factor, barHeight) +
+            // 指纹必须基于实际画出来的 items，而不是 snapshot.ConnectedDevices：
+            // 无连接设备时画的是 TaskbarItemFallback 的陈旧项，只看快照的指纹永远不变，
+            // 电量更新和 30 分钟过期都追不上，旧读数会一直停在挂件上。
+            return BuildItemsRenderKey(_items, _light, factor, barHeight) +
                 "|" + (_single ? "1" : "0") + (_brandColors ? "1" : "0") +
                 (_showIcon ? "1" : "0") +
                 "|" + (AppSettings.Current.IconFont ?? "auto") +
                 "|" + AppSettings.Current.DigitPercent +
                 "|" + (AppSettings.Current.IconStyle ?? "soft") +
                 "|" + _currentKey + "|" + _currentIndex;
+        }
+
+        /// <summary>
+        /// 渲染指纹：以实际画在挂件上的 TaskbarStripItem 为准，覆盖键、电量、状态、
+        /// 充电、低电、变淡、类别/名称、强调色，以及明暗/缩放/条高。
+        /// 任何一项变化都必须让指纹变化，否则渲染会被跳过、画面停留在旧数据。
+        /// </summary>
+        internal static string BuildItemsRenderKey(IList<TaskbarStripItem> items, bool light, float scale, int barHeight)
+        {
+            StringBuilder key = new StringBuilder(160);
+            key.Append(light ? 'L' : 'D').Append('|')
+                .Append(barHeight).Append('|')
+                .Append((int)Math.Round(scale * 100)).Append('|');
+            if (items == null)
+            {
+                return key.ToString();
+            }
+            for (int i = 0; i < items.Count; i++)
+            {
+                TaskbarStripItem item = items[i];
+                if (item == null)
+                {
+                    key.Append("-;");
+                    continue;
+                }
+                DeviceState device = item.Device;
+                key.Append(item.Key ?? "").Append('=')
+                    .Append(item.HasValue ? item.Percent : -1).Append(',')
+                    .Append((int)(device == null ? DeviceStatus.Offline : device.Status)).Append(',')
+                    .Append(item.Charging ? 1 : 0).Append(',')
+                    .Append(item.Low ? 1 : 0).Append(',')
+                    .Append(item.Dim ? 1 : 0).Append(',')
+                    .Append(item.Placeholder ? 1 : 0).Append(',')
+                    .Append((int)(device == null ? DeviceCategory.Mouse : device.Category)).Append(',')
+                    .Append(device == null ? "" : (device.DisplayName ?? "")).Append(',')
+                    .Append((int)item.Accent).Append(';');
+            }
+            return key.ToString();
         }
 
         /// <summary>
@@ -489,25 +564,32 @@ namespace DeviceBattery
         {
             _light = Theme.IsSystemTaskbarDark() == false;
             _renderKey = null;
-            if (_check.Enabled && !_failed)
+            if (_check.Enabled)
             {
+                _nextRetryAt = DateTime.MinValue;
                 Render();
             }
         }
 
+        /// <summary>
+        /// 任务栏暂时不可用：记录退避并回退托盘，但不停掉轮询。
+        /// 退避倍率 1s→2s→4s→…→30s 封顶，任务栏恢复（TaskbarCreated、DPI/会话恢复、设置变更）
+        /// 会把下一次重试提前到立即。只有用户关闭或退出才真正 Stop/Dispose。
+        /// </summary>
         private void NoteFailure()
         {
             if (_firstFailure == DateTime.MinValue) _firstFailure = DateTime.Now;
-            if ((DateTime.Now - _firstFailure).TotalSeconds >= 3)
+            if (!_failed)
             {
                 _failed = true;
-                _check.Stop();
-                _fullscreenCheck.Stop();
                 DisposeWheel();
                 HideCard();
-                Hide();
-                Log.Warn("任务栏挂件无法定位，已自动回退到托盘图标");
+                if (Visible) { Hide(); }
+                Log.Warn("任务栏挂件暂时无法定位，已回退到托盘图标，将自动重试");
+                NotifyDisplayStateIfChanged();
             }
+            _retryDelaySeconds = Math.Min(_retryDelaySeconds * 2, 30);
+            _nextRetryAt = DateTime.Now.AddSeconds(_retryDelaySeconds);
         }
 
         private void RefreshItems()
@@ -555,6 +637,13 @@ namespace DeviceBattery
             }
 
             _items = items;
+            // 数据变成占位符后，原先的悬停卡片必须收掉，否则用户看到的是上一台设备的旧卡片。
+            if (_hoverIndex >= 0 && _hoverIndex < items.Count &&
+                items[_hoverIndex] != null && items[_hoverIndex].Placeholder)
+            {
+                _hoverIndex = -1;
+                HideCard();
+            }
             int found = -1;
             if (!string.IsNullOrEmpty(_currentKey))
             {
@@ -780,7 +869,7 @@ namespace DeviceBattery
             int index = _layout == null ? -1 : _layout.HitTest(e.X);
             if (index < 0 || index >= _items.Count) return;
             DeviceState device = _items[index].Device;
-            if (device == null)
+            if (IsPlaceholderDevice(device))
             {
                 // 占位符状态（一台都读不到）点上去什么反应都没有，用户会以为程序卡死。
                 // 这时也把面板打开：面板里能看到具体原因，还有刷新和设置入口。
@@ -816,6 +905,28 @@ namespace DeviceBattery
             catch (Exception ex)
             {
                 Log.Warn("挂件右键菜单打开失败：" + ex.Message);
+            }
+        }
+
+        /// <summary>占位符槽位没有真实设备（一台都读不到），点它时要让面板给出原因。</summary>
+        internal static bool IsPlaceholderDevice(DeviceState device)
+        {
+            return device == null;
+        }
+
+        /// <summary>
+        /// 按当前指针重新命中测试刷新悬停卡片：布局、设备列表或选中设备变了，
+        /// 即使鼠标没移动也要跟上，离开挂件或变成占位符就隐藏。
+        /// </summary>
+        private void RefreshHoverCard()
+        {
+            if (_layout == null) { return; }
+            int clientX = Cursor.Position.X - Left;
+            int index = _layout.HitTest(clientX);
+            if (index != _hoverIndex)
+            {
+                _hoverIndex = index;
+                if (index >= 0) { ShowCard(index); } else { HideCard(); }
             }
         }
 
@@ -873,8 +984,8 @@ namespace DeviceBattery
         {
             if (disposing)
             {
-                _fullscreenCheck.Stop();
-                _fullscreenCheck.Dispose();
+                _visibilityCheck.Stop();
+                _visibilityCheck.Dispose();
             }
             DisposeCore(disposing);
         }

@@ -19,7 +19,6 @@ namespace DeviceBattery
         private static void Main()
         {
             string[] arguments = Environment.GetCommandLineArgs();
-            ApplyPortableArgument(arguments);
 
             if (HasArgument(arguments, "--once") || HasArgument(arguments, "--snapshot"))
             {
@@ -70,9 +69,16 @@ namespace DeviceBattery
             {
                 if (!createdNew)
                 {
+                    // 拿不到锁说明已有实例在跑：不能改便携标记，否则会把正在运行的
+                    // 实例和下一次启动的配置文件路径一起改掉。给出提示并非零退出。
                     SingleInstance.SignalExisting();
+                    Console.Error.WriteLine("已有 VoltPick 实例在运行，本次参数未生效。");
+                    Environment.ExitCode = 4;
                     return;
                 }
+
+                // 便携标记会改变配置文件位置，必须在拿到单实例锁之后再写。
+                ApplyPortableArgument(arguments);
 
                 SingleInstance.Listen();
                 Native.EnableDpiAwareness();
@@ -161,6 +167,9 @@ namespace DeviceBattery
                 Console.Error.WriteLine(message);
                 return 4;
             }
+
+            // 已确认没有实例在跑，此时才允许改便携标记，再加载对应目录的配置。
+            ApplyPortableArgument(Environment.GetCommandLineArgs());
 
             BatteryService service = null;
             try

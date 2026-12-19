@@ -103,8 +103,22 @@ namespace DeviceBattery
                     MessageBoxButtons.OK, MessageBoxIcon.Warning);
             }
 
-            try { AppSettings.Save(); } catch (Exception) { }
-            MarkClean();
+            // 落盘成功才算「已保存」。写不进去时保留未保存状态并红字说明，
+            // 否则用户会以为设置已经生效、关掉设置窗口后实际没写进去。
+            string saveError;
+            if (AppSettings.TrySave(out saveError))
+            {
+                MarkClean();
+            }
+            else
+            {
+                MarkDirty();
+                if (_status != null)
+                {
+                    _status.Text = "保存失败：" + (string.IsNullOrEmpty(saveError) ? "未知原因" : saveError);
+                    _status.ForeColor = Theme.Red;
+                }
+            }
 
             NeedsImmediateRefresh = intervalChanged;
             EventHandler handler = Applied;

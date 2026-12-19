@@ -34,11 +34,13 @@ namespace DeviceBattery
                 return result;
             }
 
-            // 第一优先：当前就可见的设备，原样返回（含它们的真实状态）。
+            // 第一优先：当前就可见、且这次真的读到了电量的设备。
+            // 用户「强制显示」的无读数设备不进挂件：它留在面板里并写明原因，
+            // 否则单设备模式下会把真正有电量的设备挤掉、挂件只剩一个 ?。
             for (int i = 0; i < all.Count; i++)
             {
                 DeviceState device = all[i];
-                if (device != null && DeviceVisibility.IsDisplayable(device))
+                if (device != null && device.HasValue && DeviceVisibility.IsDisplayable(device))
                 {
                     result.Add(device);
                 }

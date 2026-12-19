@@ -1,5 +1,6 @@
 using System;
 using System.Drawing;
+using System.IO;
 using System.Reflection;
 using System.Windows.Forms;
 using DeviceBattery;
@@ -27,7 +28,23 @@ internal static class TraySmoke
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
 
-        TrayApp app = new TrayApp();
+        // 冒烟测试绝不能读写用户的真实配置/历史/日志：全部指向临时目录，
+        // 并在启动前关掉任务栏挂件，避免测试去定位真实任务栏、写真实 settings.json。
+        string originalOverride = AppSettings.ConfigDirectoryOverride;
+        string originalLogDirectory = Log.DirectoryOverride;
+        string tempDirectory = Path.Combine(Path.GetTempPath(),
+            "VoltPick.TraySmoke." + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tempDirectory);
+        AppSettings.ConfigDirectoryOverride = tempDirectory;
+        Log.DirectoryOverride = Path.Combine(tempDirectory, "logs");
+        Directory.CreateDirectory(Log.DirectoryOverride);
+        try
+        {
+            AppSettings.Load();
+            AppSettings.Current.TaskbarWidgetEnabled = false;
+            AppSettings.Save();
+
+            TrayApp app = new TrayApp();
         Pump(3500);
 
         DevicePanel panel = (DevicePanel)Field(app, "_panel");
@@ -139,8 +156,20 @@ internal static class TraySmoke
 
         MethodInfo exit = typeof(TrayApp).GetMethod("ExitApp", BindingFlags.Instance | BindingFlags.NonPublic);
         exit.Invoke(app, null);
-        return (refresh > 0 && (!cardExpected || cardRefresh > 0) &&
-                (!bluetoothExpected || bluetooth > 0) &&
-                (!historyExpected || history > 0) && sourceExpected) ? 0 : 3;
+            return (refresh > 0 && (!cardExpected || cardRefresh > 0) &&
+                    (!bluetoothExpected || bluetooth > 0) &&
+                    (!historyExpected || history > 0) && sourceExpected) ? 0 : 3;
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine("tray smoke failed: " + ex);
+            return 1;
+        }
+        finally
+        {
+            AppSettings.ConfigDirectoryOverride = originalOverride;
+            Log.DirectoryOverride = originalLogDirectory;
+            try { Directory.Delete(tempDirectory, true); } catch (Exception) { }
+        }
     }
 }
