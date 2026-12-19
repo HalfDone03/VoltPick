@@ -48,9 +48,9 @@ internal static class TestHarness
     //         占位符变化、损坏历史另存备份与原文件保留、保存失败可感知、窗口过滤
     //         六项、通知通道解耦修正、占位符非占位符区分）= 622。
     //   + 5（卡片明细行：在线/离线/异常无读数均不崩，正常读数与读数带错误仍带更新时间/原因）= 627。
-//   + 2（文字墨迹掩码可取非空、重复取仍稳定；顺带覆盖 MakeMask 的位图句柄释放）= 629。
-//   + 2（窗口图标是副本而非共享实例、关闭窗口后共享图标仍可用）= 631。
-//   + 2（通知图标取到独立副本、临时通知图标释放后共享小图标仍可用）= 633。
+    //   + 2（文字墨迹掩码可取非空、重复取仍稳定；顺带覆盖 MakeMask 的位图句柄释放）= 629。
+    //   + 2（窗口与临时通知图标共用静态图标，释放窗口/通知图标后共享图标仍可用）= 631。
+    //   + 2（历史统计页绘制不抛异常、绘制后共享 PaintFont 字体仍可用）= 633。
     private const int ExpectedChecks = 633;
 
     private static int _passed;
@@ -1365,29 +1365,29 @@ internal static class TestHarness
         Console.WriteLine();
         Console.WriteLine("=== 窗口图标 ===");
         // 标题栏图标只能从 exe 里取（build.ps1 的 /win32icon 把 app.ico 打进去）。
-        // 这里钉三件事：图标取得回来、Apply 给的是独立副本而不是共享静态实例、
-        // 窗口关闭后共享图标不受影响——Form 关闭会 Dispose 自己持有的 Icon。
+        // Form.Dispose 只释放它自己的 smallIcon，不会释放赋给 Form.Icon 的实例
+        //（NotifyIcon.Dispose 同样不释放 Icon，.NET Framework 4.8 实测）。
+        // 所以窗口直接共用静态图标即可；这里钉的是关闭窗口后共享图标仍然可用，
+        // 防止有人误以为 Form 会释放它而再多克隆一份无人释放的 HICON。
         Check("AppIcon.Window 不为空", AppIcon.Window != null, "icon");
         Check("AppIcon.Small 不为空", AppIcon.Small != null, "small icon");
         System.Windows.Forms.Form iconProbe = new System.Windows.Forms.Form();
         AppIcon.Apply(iconProbe);
-        Icon appliedIcon = iconProbe.Icon;
-        Check("窗口套上了程序图标", appliedIcon != null && appliedIcon.Width > 0,
-            appliedIcon == null ? "null" : appliedIcon.Width + "px");
-        Check("窗口图标是副本而非共享实例", !object.ReferenceEquals(appliedIcon, AppIcon.Window),
-            "form.Icon");
+        Check("窗口套上了程序图标", object.ReferenceEquals(iconProbe.Icon, AppIcon.Window), "form.Icon");
         iconProbe.Dispose();
-        Check("关闭窗口后共享图标仍可用", AppIcon.Window != null && AppIcon.Window.Width > 0,
-            "shared icon");
-        Icon balloonClone = TrayApp.CloneForNotifyIcon(AppIcon.Small);
-        Check("通知图标取到独立副本", balloonClone != null && !object.ReferenceEquals(balloonClone, AppIcon.Small),
-            "balloon icon");
-        if (balloonClone != null)
-        {
-            balloonClone.Dispose();
-        }
-        Check("临时通知图标释放后共享小图标仍可用", AppIcon.Small != null && AppIcon.Small.Width > 0,
-            "small icon");
+        // 已释放的 Icon 访问 Handle 会抛 ObjectDisposedException，Width 却仍返回缓存值，
+        // 所以这里必须摸 Handle 才能确认共享图标真的还活着。
+        bool windowIconAlive = false;
+        try { windowIconAlive = AppIcon.Window != null && AppIcon.Window.Handle != IntPtr.Zero; }
+        catch (Exception) { }
+        Check("关闭窗口后共享图标仍可用", windowIconAlive, "shared icon");
+        System.Windows.Forms.NotifyIcon balloonProbe = new System.Windows.Forms.NotifyIcon();
+        balloonProbe.Icon = AppIcon.Small;
+        balloonProbe.Dispose();
+        bool smallIconAlive = false;
+        try { smallIconAlive = AppIcon.Small != null && AppIcon.Small.Handle != IntPtr.Zero; }
+        catch (Exception) { }
+        Check("临时通知图标释放后共享小图标仍可用", smallIconAlive, "small icon");
         DeviceState clone = mouse.Clone();
         clone.LastReading.Percent = 10;
         Check("克隆不共享读数", mouse.PercentOrZero == 45, mouse.PercentOrZero.ToString());
@@ -2677,6 +2677,59 @@ internal static class TestHarness
         Font shared = Theme.PaintFont(Theme.FontSmall, FontStyle.Regular);
         Font sharedAgain = Theme.PaintFont(Theme.FontSmall, FontStyle.Regular);
         Check("PaintFont 返回共享实例", ReferenceEquals(shared, sharedAgain), "cached");
+
+        // 历史「统计」页曾把 Theme.PaintFont 的共享字体在 OnPaint 结尾 Dispose，
+        // 之后同一缓存字体的其它控件一绘制就抛 ArgumentException（参数无效）。
+        BatteryStatsView statsProbe = new BatteryStatsView();
+        statsProbe.Size = new Size(480, 360);
+        statsProbe.SetStats(BatteryStats.Compute(statsSamples, 52, false), "统计探针");
+        bool statsPaintOk = true;
+        try
+        {
+            using (Bitmap statsCanvas = new Bitmap(480, 360))
+            using (Graphics statsGraphics = Graphics.FromImage(statsCanvas))
+            {
+                MethodInfo statsPaint = typeof(BatteryStatsView).GetMethod("OnPaint",
+                    BindingFlags.Instance | BindingFlags.NonPublic);
+                statsPaint.Invoke(statsProbe, new object[]
+                {
+                    new System.Windows.Forms.PaintEventArgs(statsGraphics, new Rectangle(0, 0, 480, 360))
+                });
+            }
+        }
+        catch (Exception)
+        {
+            statsPaintOk = false;
+        }
+        statsProbe.Dispose();
+        bool statsFontsAlive = true;
+        try
+        {
+            Font[] statsFonts = new Font[]
+            {
+                Theme.PaintFont(Theme.FontTitle, FontStyle.Bold),
+                Theme.PaintFont(Theme.FontBody, FontStyle.Regular),
+                Theme.PaintFont(Theme.FontValue, FontStyle.Bold)
+            };
+            using (Bitmap fontCanvas = new Bitmap(60, 40))
+            using (Graphics fontGraphics = Graphics.FromImage(fontCanvas))
+            {
+                for (int i = 0; i < statsFonts.Length; i++)
+                {
+                    if (statsFonts[i].Height <= 0)
+                    {
+                        statsFontsAlive = false;
+                    }
+                    fontGraphics.DrawString("45%", statsFonts[i], Brushes.Black, 0f, 0f);
+                }
+            }
+        }
+        catch (Exception)
+        {
+            statsFontsAlive = false;
+        }
+        Check("统计页绘制不抛异常", statsPaintOk, "paint");
+        Check("统计页绘制后共享字体仍可用", statsFontsAlive, "shared font");
 
         // 挂件底色：Color.Empty 是透明黑，用它 FillRectangle 会露出窗口 BackColor
         // （系统灰 217,217,217），任务栏上就出现一块颜色不同的矩形。

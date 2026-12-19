@@ -741,6 +741,9 @@ namespace DeviceBattery
             Font title = Theme.PaintFont(Theme.FontTitle, FontStyle.Bold);
             Font body = Theme.PaintFont(Theme.FontBody, FontStyle.Regular);
             Font valueFont = Theme.PaintFont(Theme.FontValue, FontStyle.Bold);
+            // 这三个是 Theme.PaintFont 的共享缓存字体，不能 Dispose：
+            // 一旦释放，缓存里留下已销毁的 Font，之后所有用同一字体的界面绘制都会抛
+            // ArgumentException（参数无效）。缓存由 Theme 在换主题时统一重建。
             int pad = UiScale.Px(this, 14);
             int y = pad;
             using (SolidBrush text = new SolidBrush(Theme.Text))
@@ -798,9 +801,6 @@ namespace DeviceBattery
                     _stats.Readings.ToString(System.Globalization.CultureInfo.CurrentCulture) + " 个采样";
                 g.DrawString(foot, body, faint, pad, y + pad, StringFormat.GenericTypographic);
             }
-            title.Dispose();
-            body.Dispose();
-            valueFont.Dispose();
         }
 
         private static void DrawCell(Graphics g, int x, int y, int width, int height,
