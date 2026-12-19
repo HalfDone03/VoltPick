@@ -47,7 +47,8 @@ internal static class TestHarness
     //         遮挡开关新键优先/旧键迁移/新键覆盖/缺失默认、条目指纹稳定及电量/充电/
     //         占位符变化、损坏历史另存备份与原文件保留、保存失败可感知、窗口过滤
     //         六项、通知通道解耦修正、占位符非占位符区分）= 622。
-    private const int ExpectedChecks = 622;
+    //   + 5（卡片明细行：在线/离线/异常无读数均不崩，正常读数与读数带错误仍带更新时间/原因）= 627。
+    private const int ExpectedChecks = 627;
 
     private static int _passed;
     private static int _failed;
@@ -1100,6 +1101,44 @@ internal static class TestHarness
         Check("左右耳差异 19% 不提醒", !DevicePanel.HasLargeEarDifference(ears), "19");
         ears.RightPercent = null;
         Check("单耳读数不提醒", !DevicePanel.HasLargeEarDifference(ears), "single");
+
+        Console.WriteLine();
+        Console.WriteLine("=== 卡片明细行（无读数不崩） ===");
+        DeviceState onlineNoReading = new DeviceState();
+        onlineNoReading.Status = DeviceStatus.Online;
+        onlineNoReading.LastReading = null;
+        string onlineLine = DevicePanel.DetailLine(onlineNoReading);
+        Check("在线无读数明细不抛异常且标明更新", onlineLine == "--:-- 更新", onlineLine);
+
+        DeviceState offlineNoReading = new DeviceState();
+        offlineNoReading.Status = DeviceStatus.Offline;
+        offlineNoReading.LastReading = null;
+        string offlineLine = DevicePanel.DetailLine(offlineNoReading);
+        Check("离线无读数明细写明未检测到", offlineLine == "未检测到设备", offlineLine);
+
+        DeviceState errorNoReading = new DeviceState();
+        errorNoReading.Status = DeviceStatus.Error;
+        errorNoReading.LastReading = null;
+        errorNoReading.LastError = "读取超时";
+        string errorLine = DevicePanel.DetailLine(errorNoReading);
+        Check("异常无读数明细带最后错误", errorLine.IndexOf("读取超时", StringComparison.Ordinal) >= 0, errorLine);
+
+        DeviceState normalReading = new DeviceState();
+        normalReading.Status = DeviceStatus.Online;
+        normalReading.LastReading = new BatteryReading();
+        normalReading.LastReading.Percent = 80;
+        normalReading.LastReading.Charging = false;
+        normalReading.LastReading.Timestamp = new DateTime(2026, 10, 19, 10, 5, 0);
+        string normalLine = DevicePanel.DetailLine(normalReading);
+        Check("正常读数明细含更新时间", normalLine.IndexOf("10:05", StringComparison.Ordinal) >= 0, normalLine);
+
+        DeviceState readingError = new DeviceState();
+        readingError.Status = DeviceStatus.Online;
+        readingError.LastReading = new BatteryReading();
+        readingError.LastReading.Percent = 50;
+        readingError.LastReading.Error = "电池读取异常";
+        string readingErrorLine = DevicePanel.DetailLine(readingError);
+        Check("读数带错误时明细带原因", readingErrorLine.IndexOf("电池读取异常", StringComparison.Ordinal) >= 0, readingErrorLine);
 
         Console.WriteLine();
         Console.WriteLine("=== 面板位置边界 ===");

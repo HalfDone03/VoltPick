@@ -1196,7 +1196,7 @@ namespace DeviceBattery
             }
         }
 
-        private string DetailLine(DeviceState device)
+        internal static string DetailLine(DeviceState device)
         {
             if (device.Status == DeviceStatus.Unsupported)
             {
@@ -1284,7 +1284,7 @@ namespace DeviceBattery
             {
                 detail += " · " + device.LastError;
             }
-            else if (!string.IsNullOrEmpty(device.LastReading.Error))
+            else if (device.LastReading != null && !string.IsNullOrEmpty(device.LastReading.Error))
             {
                 detail += " · " + device.LastReading.Error;
             }

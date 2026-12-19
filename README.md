@@ -298,6 +298,7 @@ Windows 11 把新图标收进了 `^`。打开「任务栏设置 → 其他系统
 - 优化面板/托盘空闲重绘和提示文字写入；HID 热插拔只探测新增接口，结果不完整会回退完整扫描。
 - 优化历史页 30 秒刷新：采样没变化时不重建设备下拉；ATK 型号按接收器序列号缓存，发现时不再每轮唤醒鼠标。
 - 修复 `--once` 在只读 exe 目录时的输出回退。
+- 修复设备卡片明细行在读数为空时抛空引用、导致整张卡片不绘制（消失）的问题：现在空读数也写明「未检测到 / 读取中」等状态，不抛异常。
 
 ### v1.0
 
@@ -328,7 +329,7 @@ powershell -ExecutionPolicy Bypass -File .\test.ps1
 ```
 
 - `build.ps1` 用系统自带的 .NET Framework 4.8 `csc.exe`，不需要安装 SDK；源码在 `src/**`，新增 `.cs` 放进 `src` 即参与编译，没有 csproj。
-- `test.ps1` 会先重建 exe，再跑 **622 条断言 + 5 个冒烟程序**（托盘、历史、面板滚动、报文探测）；断言条数由 `tools/TestHarness.cs` 的 `ExpectedChecks` 核对，少跑一条也算失败。
+- `test.ps1` 会先重建 exe，再跑 **627 条断言 + 5 个冒烟程序**（托盘、历史、面板滚动、报文探测）；断言条数由 `tools/TestHarness.cs` 的 `ExpectedChecks` 核对，少跑一条也算失败。
 - 编译使用 `/warn:4 /warnaserror+`：零警告是交付门槛。
 - 手动工具：`tools/MakeIcon.cs` 生成 `assets/app.ico`，`tools/PerfCheck.cs` 量页面耗时，`tools/CompatCheck.cs` 查运行环境；它们不参与 `build.ps1`/`test.ps1`。
 - 构建前先结束正在运行的 `VoltPick`，否则 exe 被锁会报 `error CS0016`：
