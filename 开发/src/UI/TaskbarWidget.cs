@@ -31,6 +31,7 @@ namespace DeviceBattery
         private readonly Timer _visibilityCheck = new Timer();
         private BatterySnapshot _snapshot;
         private IntPtr _lastTrayHandle = IntPtr.Zero;
+        private int _lastTaskbarHeight = -1;
         private DateTime _firstFailure = DateTime.MinValue;
         private bool _failed;
         private int _width;
@@ -241,12 +242,7 @@ namespace DeviceBattery
                 NoteFailure();
                 return;
             }
-            if (_lastTrayHandle != taskbar || taskbarRect.Bottom - taskbarRect.Top != _height)
-            {
-                _light = Theme.IsSystemTaskbarDark() == false;
-            }
             bool wasFailed = _failed;
-            _lastTrayHandle = taskbar;
             _firstFailure = DateTime.MinValue;
             _failed = false;
             _retryDelaySeconds = 1;
@@ -367,6 +363,9 @@ namespace DeviceBattery
         /// </summary>
         private void RenderWithGeometry(IntPtr taskbar, Native.RECT taskbarRect, Native.RECT notifyRect)
         {
+            // 先定明暗再算渲染指纹：几何变化会带着新的明暗值，指纹必须一开始就用对，
+            // 否则会先按旧明暗合成一次、下一拍再重合成，多花一次重排。
+            EnsureTaskbarTheme(taskbar, taskbarRect.Bottom - taskbarRect.Top);
             float factor = UiScale.RawFactor(this);
             int barHeight = TaskbarReferenceRenderer.HeightFor(factor);
             string key = BuildInstanceKey(factor, barHeight);
@@ -381,11 +380,6 @@ namespace DeviceBattery
                 _height = _layout.Height;
                 _renderKey = key;
             }
-            if (_lastTrayHandle != taskbar || taskbarRect.Bottom - taskbarRect.Top != _height)
-            {
-                _light = Theme.IsSystemTaskbarDark() == false;
-            }
-            _lastTrayHandle = taskbar;
             int screenX = notifyRect.Left - _width - 10 + AppSettings.Current.TaskbarOffsetX;
             int screenY = notifyRect.Top + (notifyRect.Bottom - notifyRect.Top - _height) / 2;
             // 任务栏设为「自动隐藏」时 TrayNotifyWnd 会被挪到屏幕外（top 变负），
@@ -577,6 +571,32 @@ namespace DeviceBattery
                 _nextRetryAt = DateTime.MinValue;
                 Render();
             }
+        }
+
+        /// <summary>
+        /// 任务栏句柄或高度变化时重新判定明暗并记下新几何。挂件高度是自己的渲染高度，
+        /// 不能拿来和任务栏高度比较，否则条件恒为真、每拍都白读一次注册表。
+        /// 真正的主题切换由 RefreshTheme 处理，轮询只在几何变化时读注册表。
+        /// </summary>
+        private void EnsureTaskbarTheme(IntPtr taskbar, int taskbarHeight)
+        {
+            if (!TaskbarGeometryChanged(_lastTrayHandle, _lastTaskbarHeight, taskbar, taskbarHeight))
+            {
+                return;
+            }
+            _lastTrayHandle = taskbar;
+            _lastTaskbarHeight = taskbarHeight;
+            _light = Theme.IsSystemTaskbarDark() == false;
+        }
+
+        /// <summary>
+        /// 任务栏句柄或它自己的高度变了才重新判定明暗。比较的是「任务栏高度」和
+        /// 「上次任务栏高度」，不能拿挂件高度（_height）去比，两者本来就不相等。
+        /// </summary>
+        internal static bool TaskbarGeometryChanged(IntPtr previousHandle, int previousHeight,
+            IntPtr handle, int height)
+        {
+            return previousHandle != handle || previousHeight != height;
         }
 
         /// <summary>

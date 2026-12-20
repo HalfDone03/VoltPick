@@ -53,7 +53,8 @@ internal static class TestHarness
     //   + 7（遮挡面积门槛：全覆盖、恰好一半、不足一半、实测顶部 4 像素重叠不遮挡、
     //         全屏矩形算遮挡，覆盖比例纯函数 0.1 与不相交 0）= 640。
     //   - 1（移除任务栏悬停卡片，删掉它的窗口样式断言）= 639。
-    private const int ExpectedChecks = 639;
+    //   + 3（明暗重读：任务栏几何未变不读注册表、句柄变了要重读、高度变了要重读）= 642。
+    private const int ExpectedChecks = 642;
 
     private static int _passed;
     private static int _failed;
@@ -2546,6 +2547,16 @@ internal static class TestHarness
             TaskbarBackdrop.CacheMatchesPosition(2200, 45, 32) != TaskbarBackdrop.CacheMatchesPosition(2292, 45, 32)
                 || !TaskbarBackdrop.CacheMatchesPosition(2200, 45, 32),
             "cache key");
+
+        // 明暗重读只看任务栏自己的几何：挂件高度（40）和任务栏高度（48）本来就不相等，
+        // 以前拿 _height 去比任务栏高度，条件恒真、每 250ms 白读一次注册表。
+        IntPtr trayHandle = new IntPtr(0x1234);
+        Check("明暗重读：任务栏几何未变不读注册表",
+            !TaskbarWidget.TaskbarGeometryChanged(trayHandle, 48, trayHandle, 48), "same");
+        Check("明暗重读：任务栏句柄变了要重读",
+            TaskbarWidget.TaskbarGeometryChanged(trayHandle, 48, new IntPtr(0x5678), 48), "handle");
+        Check("明暗重读：任务栏高度变了要重读",
+            TaskbarWidget.TaskbarGeometryChanged(trayHandle, 48, trayHandle, 40), "height");
 
         // 占位符状态点挂件也要有反应，否则用户以为程序卡死。
         DeviceState clickDevice = new DeviceState();
