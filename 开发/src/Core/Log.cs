@@ -10,11 +10,12 @@ namespace DeviceBattery
 {
     internal static class Log
     {
-        private const long MaxBytes = 1024 * 1024;
+        private const long MaxBytes = 256 * 1024;
+        private const int BackupCount = 2;
 
         /// <summary>
         /// 相同内容的最小重复间隔：同一个错误/同一行状态在 10 分钟内反复出现时只记一条，
-        /// 之后每 10 分钟补一条“仍在重复”，避免一次设备异常就把 1MB 日志刷满。
+        /// 之后每 10 分钟补一条“仍在重复”，避免一次设备异常就把 256KB 日志刷满。
         /// </summary>
         internal const int DuplicateSuppressSeconds = 600;
 
@@ -246,13 +247,14 @@ namespace DeviceBattery
         {
             try
             {
-                string three = path + ".3";
-                string two = path + ".2";
-                string one = path + ".1";
-                if (File.Exists(three)) File.Delete(three);
-                if (File.Exists(two)) File.Move(two, three);
-                if (File.Exists(one)) File.Move(one, two);
-                File.Move(path, one);
+                string oldest = path + "." + BackupCount;
+                if (File.Exists(oldest)) File.Delete(oldest);
+                for (int i = BackupCount - 1; i >= 1; i--)
+                {
+                    string from = path + "." + i;
+                    if (File.Exists(from)) File.Move(from, path + "." + (i + 1));
+                }
+                File.Move(path, path + ".1");
             }
             catch (Exception)
             {

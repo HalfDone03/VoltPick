@@ -54,7 +54,11 @@ internal static class TestHarness
     //         全屏矩形算遮挡，覆盖比例纯函数 0.1 与不相交 0）= 640。
     //   - 1（移除任务栏悬停卡片，删掉它的窗口样式断言）= 639。
     //   + 3（明暗重读：任务栏几何未变不读注册表、句柄变了要重读、高度变了要重读）= 642。
-    private const int ExpectedChecks = 645;
+    //   + 3（明暗未翻转不再强制重排）= 645。
+    //   + 7（图标打包：10 帧、64+ 为 PNG、16–48 为 DIB、ico/exe 体积预算、各尺寸可解码、exe 图标可提取）
+    //   + 1（轮转只保留两份备份）= 653
+    //   + 6（空闲工作集回收决策：可见/未满 60 秒/满 60 秒/不足 300 秒/满 300 秒/时钟回拨）= 659。
+    private const int ExpectedChecks = 659;
 
     private static int _passed;
     private static int _failed;
@@ -71,6 +75,89 @@ internal static class TestHarness
             _failed++;
             Console.WriteLine("  FAIL  " + name + "  -> " + detail);
         }
+    }
+
+    /// <summary>
+    /// 图标打包回归：大尺寸帧走 PNG 条目，小尺寸保留 DIB；
+    /// 体积预算钉死，防止后续不小心又退回全 DIB 的 419 KB。
+    /// </summary>
+    private static void CheckIconPackaging()
+    {
+        string icoPath = Path.Combine(RepoRoot(), "开发", "assets", "app.ico");
+        string exePath = Path.Combine(RepoRoot(), "VoltPick.exe");
+        byte[] bytes = File.ReadAllBytes(icoPath);
+        int count = BitConverter.ToUInt16(bytes, 4);
+        Check("app.ico 含 10 帧", count == 10, count + " 帧");
+        bool smallDib = true;
+        bool largePng = true;
+        int pngCount = 0;
+        for (int i = 0; i < count; i++)
+        {
+            int entry = 6 + i * 16;
+            int side = bytes[entry] == 0 ? 256 : bytes[entry];
+            int length = BitConverter.ToInt32(bytes, entry + 8);
+            int offset = BitConverter.ToInt32(bytes, entry + 12);
+            bool isPng = length >= 8 && offset + 8 <= bytes.Length &&
+                bytes[offset] == 0x89 && bytes[offset + 1] == 0x50 &&
+                bytes[offset + 2] == 0x4E && bytes[offset + 3] == 0x47 &&
+                bytes[offset + 4] == 0x0D && bytes[offset + 5] == 0x0A &&
+                bytes[offset + 6] == 0x1A && bytes[offset + 7] == 0x0A;
+            if (side >= 64)
+            {
+                if (isPng) pngCount++; else largePng = false;
+            }
+            else if (isPng)
+            {
+                smallDib = false;
+            }
+        }
+        Check("64 以上帧都是 PNG 条目", largePng && pngCount == 4, pngCount + " 个 PNG");
+        Check("16–48 帧保留 DIB", smallDib, "small dib");
+        Check("app.ico 不超过 270000 字节", bytes.Length <= 270000, bytes.Length.ToString());
+        Check("VoltPick.exe 不超过 700000 字节", new FileInfo(exePath).Length <= 700000,
+            new FileInfo(exePath).Length.ToString());
+        bool allDecoded = true;
+        int decoded = 0;
+        int[] sizes = new int[] { 16, 20, 24, 32, 40, 48, 64, 96, 128 };
+        for (int i = 0; i < sizes.Length; i++)
+        {
+            try
+            {
+                using (FileStream fs = File.OpenRead(icoPath))
+                using (Icon icon = new Icon(fs, new Size(sizes[i], sizes[i])))
+                using (Bitmap bitmap = icon.ToBitmap())
+                {
+                    if (bitmap.Width == sizes[i] && bitmap.Height == sizes[i] && icon.Handle != IntPtr.Zero)
+                    {
+                        decoded++;
+                    }
+                }
+            }
+            catch (Exception)
+            {
+            }
+        }
+        allDecoded = decoded == sizes.Length;
+        Check("各尺寸图标帧都能按尺寸解码", allDecoded, decoded + "/" + sizes.Length);
+        bool extracted = false;
+        try
+        {
+            using (Icon associated = Icon.ExtractAssociatedIcon(exePath))
+            {
+                extracted = associated != null && associated.Width == 32 && associated.Height == 32 &&
+                    associated.Handle != IntPtr.Zero;
+            }
+        }
+        catch (Exception)
+        {
+        }
+        Check("构建的 exe 能提取出 32×32 程序图标", extracted, "ExtractAssociatedIcon");
+    }
+
+    /// <summary>TestHarness.exe 在 开发\tests\，仓库根在它的上两级。</summary>
+    private static string RepoRoot()
+    {
+        return Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "..", ".."));
     }
 
     private static void WriteUInt16(byte[] buffer, int offset, ushort value)
@@ -1268,6 +1355,10 @@ internal static class TestHarness
         CheckLogVolume();
 
         Console.WriteLine();
+        Console.WriteLine("=== 空闲工作集回收 ===");
+        CheckWorkingSetTrim();
+
+        Console.WriteLine();
         Console.WriteLine("=== 低电提醒策略 ===");
         CheckDndParsing();
         LowBatteryPolicyTest();
@@ -1391,6 +1482,8 @@ internal static class TestHarness
         try { smallIconAlive = AppIcon.Small != null && AppIcon.Small.Handle != IntPtr.Zero; }
         catch (Exception) { }
         Check("临时通知图标释放后共享小图标仍可用", smallIconAlive, "small icon");
+
+        CheckIconPackaging();
         DeviceState clone = mouse.Clone();
         clone.LastReading.Percent = 10;
         Check("克隆不共享读数", mouse.PercentOrZero == 45, mouse.PercentOrZero.ToString());
@@ -3305,6 +3398,25 @@ internal static class TestHarness
             BatteryService.ComputeRetrySeconds(9) + " s");
     }
 
+    private static void CheckWorkingSetTrim()
+    {
+        DateTime now = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+        DateTime activity = now.AddSeconds(-120);
+        DateTime never = DateTime.MinValue;
+        Check("界面可见时不回收",
+            !WorkingSetTrim.ShouldTrimIdle(true, activity, never, now), "visible");
+        Check("刚有界面活动不回收",
+            !WorkingSetTrim.ShouldTrimIdle(false, now.AddSeconds(-30), never, now), "30s");
+        Check("空闲满 60 秒才回收",
+            WorkingSetTrim.ShouldTrimIdle(false, now.AddSeconds(-60), never, now), "60s");
+        Check("距上次回收不足 300 秒不回收",
+            !WorkingSetTrim.ShouldTrimIdle(false, activity, now.AddSeconds(-299), now), "299s");
+        Check("距上次回收满 300 秒可回收",
+            WorkingSetTrim.ShouldTrimIdle(false, activity, now.AddSeconds(-300), now), "300s");
+        Check("时钟回拨时不回收",
+            !WorkingSetTrim.ShouldTrimIdle(false, now.AddSeconds(5), never, now), "future");
+    }
+
     private static void CheckLogVolume()
     {
         string error;
@@ -3331,9 +3443,24 @@ internal static class TestHarness
         Log.Info("轮转探针");
         bool rotated = File.Exists(Log.FilePath + ".1");
         long smallLength = new FileInfo(Log.FilePath).Length;
-        Check("单文件超过 1MB 自动轮转",
-            rotated && bigLength > 1024 * 1024 && smallLength < 1024 * 1024,
+        Check("单文件超过 256KB 自动轮转",
+            rotated && bigLength > 256 * 1024 && smallLength < 256 * 1024,
             "big=" + bigLength + " new=" + smallLength + " rotated=" + rotated);
+
+        // 备份最多两份（tray.log / .1 / .2），连转三次后不应出现 .3。
+        Log.ResetForTests();
+        Log.Clear(out error);
+        for (int i = 0; i < 4; i++)
+        {
+            Log.ResetForTests();
+            Log.Info("轮转备份探针 " + i + " " + new string('y', 300 * 1024));
+            Log.Info("触发轮转 " + i);
+        }
+        bool hasOne = File.Exists(Log.FilePath + ".1");
+        bool hasTwo = File.Exists(Log.FilePath + ".2");
+        bool hasThree = File.Exists(Log.FilePath + ".3");
+        Check("轮转只保留两份备份", hasOne && hasTwo && !hasThree,
+            ".1=" + hasOne + " .2=" + hasTwo + " .3=" + hasThree);
 
         Check("短横线 MAC 被脱敏",
             Log.Redact("aa-bb-cc-dd-ee-ff").IndexOf("aa-bb-cc-dd-ee-ff", StringComparison.Ordinal) < 0,

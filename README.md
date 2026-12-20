@@ -301,6 +301,9 @@ Windows 11 把新图标收进了 `^`。打开「任务栏设置 → 其他系统
 - 修复任务栏条文字墨迹渲染每次调用泄漏一个固定（pinned）位图句柄的问题：改为 `try/finally` 释放，长时间运行不再累积句柄与钉住的内存。
 - 修复历史「统计」页绘制后销毁共享缓存字体（`Theme.PaintFont`）的问题：绘制一结束就释放了同一份缓存字体，之后所有用该字体的界面绘制都会抛 `ArgumentException`（参数无效），现不再释放共享字体。
 - 优化系统偏好变化时的任务栏挂件：明暗没翻转就不再清空渲染指纹强制重排，保留指纹走「位置和内容都没变」的快路径（RefreshTheme 只在明暗真的翻转时强制重排）。
+- 缩小安装体积：`app.ico` 的 64/96/128/256 四帧改用 PNG 条目（16–48 仍为 DIB，像素不变），图标从 419,110 字节降到 269,438 字节，exe 从 818,688 字节降到 670,208 字节（约 −18.2%）；Shell 小图标与标题栏图标路径不受影响。
+- 日志上限从约 4 MB（1 MB × 4）降到 768 KB（256 KB × 3，主文件 + `.1`/`.2` 两份备份）：保留窗口变短是有意的省空间取舍，7 天清理规则不变。
+- 新增空闲工作集回收：面板、设置、历史、菜单全部隐藏且 60 秒无操作后，用 `EmptyWorkingSet` 把工作集交给系统一次，两次之间至少间隔 300 秒；实测工作集 76.4 MB → 约 5.5 MB，但**私有提交内存不变（≈29.6 MB）**，只是把可换出的页面移出工作集，下次交互会按需换回。失败静默，不调用 `GC.Collect`，不新增定时器。
 
 ### v1.0
 
@@ -331,7 +334,7 @@ powershell -ExecutionPolicy Bypass -File .\test.ps1
 ```
 
 - `build.ps1` 用系统自带的 .NET Framework 4.8 `csc.exe`，不需要安装 SDK；源码在 `src/**`，新增 `.cs` 放进 `src` 即参与编译，没有 csproj。
-- `test.ps1` 会先重建 exe，再跑 **645 条断言 + 5 个冒烟程序**（托盘、历史、面板滚动、报文探测）；断言条数由 `tools/TestHarness.cs` 的 `ExpectedChecks` 核对，少跑一条也算失败。
+- `test.ps1` 会先重建 exe，再跑 **659 条断言 + 5 个冒烟程序**（托盘、历史、面板滚动、报文探测）；断言条数由 `tools/TestHarness.cs` 的 `ExpectedChecks` 核对，少跑一条也算失败。
 - 编译使用 `/warn:4 /warnaserror+`：零警告是交付门槛。
 - 手动工具：`tools/MakeIcon.cs` 生成 `assets/app.ico`，`tools/PerfCheck.cs` 量页面耗时，`tools/CompatCheck.cs` 查运行环境；它们不参与 `build.ps1`/`test.ps1`。
 - 构建前先结束正在运行的 `VoltPick`，否则 exe 被锁会报 `error CS0016`：

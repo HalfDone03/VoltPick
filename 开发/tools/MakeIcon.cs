@@ -18,10 +18,13 @@ using System.IO;
 //   3. 最后一次用 Catmull-Rom 重采样，核宽随缩小倍率放大（面积加权，等价于带预滤波的缩放）；
 //   4. 回 sRGB 后按尺寸分档做轻锐化 + 轻微对比/饱和度提升（16～24px 靠锐化才立得住）；
 //   5. 四角按 18% 半径做抗锯齿圆角，透明区同时写进 AND 掩码（老式 16/24 位显示不会变黑角）。
-// 入口条目写成 BMP 形式的 DIB 而不是 PNG 条目，因为 .NET Framework 的 Icon 对 PNG 条目支持不稳。
+// 大尺寸帧（64 及以上）写成 PNG 条目，16～48 保留 BMP 形式的 DIB：
+// PNG 把 256 帧从 270 KB 压到约 158 KB，exe 可省约 156 KB；.NET Framework 4.8 实测 PNG 条目在 64+ 可正常加载，
+// 小尺寸用 DIB 最稳（老式图标路径与 Shell 小图标都直接读 DIB）。
 internal static class MakeIcon
 {
     private static readonly int[] Sizes = new int[] { 16, 20, 24, 32, 40, 48, 64, 96, 128, 256 };
+    private const int PngFromSize = 64;
     private const float CornerRadiusRatio = 0.18f;
 
     // 注意力图（见 BuildEnergy）：小尺寸裁到视觉重心用。
@@ -69,7 +72,7 @@ internal static class MakeIcon
         {
             using (Bitmap bmp = Render(master, mw, mh, Sizes[i]))
             {
-                blobs[i] = ToDib(bmp);
+                blobs[i] = Sizes[i] >= PngFromSize ? ToPng(bmp) : ToDib(bmp);
                 if (dump != null)
                 {
                     bmp.Save(Path.Combine(dump, "icon-" + Sizes[i].ToString() + ".png"), ImageFormat.Png);
@@ -765,6 +768,15 @@ internal static class MakeIcon
             bmp.UnlockBits(bd);
         }
         return data;
+    }
+
+    private static byte[] ToPng(Bitmap bmp)
+    {
+        using (MemoryStream ms = new MemoryStream())
+        {
+            bmp.Save(ms, ImageFormat.Png);
+            return ms.ToArray();
+        }
     }
 
     private static void Write(string path, byte[][] blobs)

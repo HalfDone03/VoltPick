@@ -56,6 +56,9 @@ namespace DeviceBattery
         private bool _openDiagnosticsOnBalloon;
         // 托盘图标被挂件隐藏时，用它弹低电提醒等通知（不可见的 NotifyIcon 弹不出通知）。
         private NotifyIcon _balloonTray;
+        // 空闲工作集回收：上一次看到任何界面可见的时间，以及上一次回收的时间（UTC）。
+        private DateTime _lastUiActivityUtc = DateTime.UtcNow;
+        private DateTime _lastTrimUtc = DateTime.MinValue;
 
         public TrayApp()
         {
@@ -131,6 +134,7 @@ namespace DeviceBattery
             _panel.PinToTrayRequested += delegate(string id) { TogglePinToTray(id); };
             _panel.VisibleChanged += delegate
             {
+                _lastUiActivityUtc = DateTime.UtcNow;
                 if (!_panel.Visible)
                 {
                     _service.SetPanelOpen(false);
@@ -336,6 +340,34 @@ namespace DeviceBattery
             }
             DisposeRetiredMenus();
             SetUiInterval(_panel.Visible || _refreshUntil != DateTime.MinValue ? 1000 : 15000);
+            MaybeTrimWorkingSet();
+        }
+
+        /// <summary>所有界面都隐藏且长时间没有操作时，把工作集交给系统回收一次。</summary>
+        private void MaybeTrimWorkingSet()
+        {
+            DateTime now = DateTime.UtcNow;
+            if (AnyUiVisible())
+            {
+                _lastUiActivityUtc = now;
+                return;
+            }
+            if (!WorkingSetTrim.ShouldTrimIdle(false, _lastUiActivityUtc, _lastTrimUtc, now))
+            {
+                return;
+            }
+            _lastTrimUtc = now;
+            WorkingSetTrim.Trim();
+        }
+
+        private bool AnyUiVisible()
+        {
+            if (_panel.Visible) return true;
+            if (_settingsForm != null && !_settingsForm.IsDisposed && _settingsForm.Visible) return true;
+            if (_historyForm != null && !_historyForm.IsDisposed && _historyForm.Visible) return true;
+            if (_menu.Visible) return true;
+            if (_unhideMenu != null && !_unhideMenu.IsDisposed && _unhideMenu.Visible) return true;
+            return false;
         }
 
         /// <summary>
