@@ -279,6 +279,10 @@ namespace DeviceBattery
         /// 250ms 轮询下，拖动窗口划过任务栏、菜单弹开、Alt+Tab 都可能让单次判定抖动。
         /// 连续 3 次（约 750ms）同向才认，抖动就被滤掉。隐藏则不等迟滞，一次命中就收掉。
         /// </para>
+        /// <para>
+        /// 隐藏的门槛在 Native.WindowBlocksWidget：窗口要盖住挂件至少一半面积才算遮挡。
+        /// 以前「矩形相交即遮挡」让一个只压住顶部 4px 的置顶 WPF 浮窗把挂件藏了约 15 秒。
+        /// </para>
         /// </summary>
         private const int OcclusionHysteresis = 3;
 
@@ -311,9 +315,12 @@ namespace DeviceBattery
                 Left = x, Top = y, Right = x + width, Bottom = y + height
             };
             bool occluded = false;
+            IntPtr blockerHwnd = IntPtr.Zero;
             // 任务栏在 z-order 里找不到时返回 false（未知），按未遮挡继续显示；
             // 真正的定位失败由 Reposition 的 TryGetTaskbarGeometry 负责触发重试。
-            if (Native.TryIsWidgetOccluded(taskbar, widgetRect, out occluded) && occluded)
+            // 遮挡判据含面积门槛：窗口必须盖住挂件至少一半面积才算，
+            // 只压住顶部几像素的置顶浮窗不再让挂件隐藏（实测 4px 重叠曾导致误隐藏约 15 秒）。
+            if (Native.TryIsWidgetOccluded(taskbar, widgetRect, out occluded, out blockerHwnd) && occluded)
             {
                 _occludedStreak++;
                 _visibleStreak = 0;
@@ -325,6 +332,7 @@ namespace DeviceBattery
                     HideCard();
                     if (Visible) { Hide(); }
                     Log.Info("任务栏被遮挡，挂件已隐藏");
+                    Log.Info("遮挡窗口：" + Native.DescribeWindow(blockerHwnd));
                     NotifyDisplayStateIfChanged();
                 }
                 return true;

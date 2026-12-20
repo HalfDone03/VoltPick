@@ -51,7 +51,9 @@ internal static class TestHarness
     //   + 2（文字墨迹掩码可取非空、重复取仍稳定；顺带覆盖 MakeMask 的位图句柄释放）= 629。
     //   + 2（窗口与临时通知图标共用静态图标，释放窗口/通知图标后共享图标仍可用）= 631。
     //   + 2（历史统计页绘制不抛异常、绘制后共享 PaintFont 字体仍可用）= 633。
-    private const int ExpectedChecks = 633;
+    //   + 7（遮挡面积门槛：全覆盖、恰好一半、不足一半、实测顶部 4 像素重叠不遮挡、
+    //         全屏矩形算遮挡，覆盖比例纯函数 0.1 与不相交 0）= 640。
+    private const int ExpectedChecks = 640;
 
     private static int _passed;
     private static int _failed;
@@ -2491,10 +2493,13 @@ internal static class TestHarness
             TaskbarWidget.ShouldHideForOcclusion(true, true), "occluded");
 
         // z-order 窗口过滤：只有「可见、非最小化、未被 DWM 隐身、不属于本进程」的顶层窗口
-        // 且矩形与挂件相交，才算遮挡。本进程窗口必须忽略，否则挂件会被自己挡住。
+        // 且矩形覆盖挂件至少一半面积，才算遮挡。本进程窗口必须忽略，否则挂件会被自己挡住。
         Native.RECT widgetRect = new Native.RECT { Left = 100, Top = 100, Right = 200, Bottom = 140 };
-        Native.RECT coverRect = new Native.RECT { Left = 110, Top = 110, Right = 180, Bottom = 130 };
+        Native.RECT coverRect = new Native.RECT { Left = 100, Top = 100, Right = 200, Bottom = 130 };
+        Native.RECT halfRect = new Native.RECT { Left = 100, Top = 100, Right = 200, Bottom = 120 };
+        Native.RECT quarterRect = new Native.RECT { Left = 100, Top = 100, Right = 200, Bottom = 110 };
         Native.RECT missRect = new Native.RECT { Left = 300, Top = 300, Right = 350, Bottom = 350 };
+        Native.RECT screenRect = new Native.RECT { Left = 0, Top = 0, Right = 3000, Bottom = 1440 };
         uint ownPid = 1234;
         Check("窗口过滤：可见且矩形相交才算遮挡",
             Native.WindowBlocksWidget(true, false, false, 999, ownPid, coverRect, widgetRect), "cover");
@@ -2508,6 +2513,24 @@ internal static class TestHarness
             !Native.WindowBlocksWidget(true, false, true, 999, ownPid, coverRect, widgetRect), "cloaked");
         Check("窗口过滤：矩形不相交不算遮挡",
             !Native.WindowBlocksWidget(true, false, false, 999, ownPid, missRect, widgetRect), "miss");
+        // 面积门槛是这次修复的核心：实测一个只压住挂件顶部 4px 的置顶 WPF 浮窗（23:04:50）
+        // 在旧判据下把挂件藏了 15.499 秒，电量跳回通知区。覆盖面积不到一半就不能算遮挡。
+        Check("遮挡覆盖：完全覆盖算遮挡",
+            Native.WindowBlocksWidget(true, false, false, 999, ownPid, widgetRect, widgetRect), "full");
+        Check("遮挡覆盖：恰好一半算遮挡",
+            Native.WindowBlocksWidget(true, false, false, 999, ownPid, halfRect, widgetRect), "half");
+        Check("遮挡覆盖：不足一半不算遮挡",
+            !Native.WindowBlocksWidget(true, false, false, 999, ownPid, quarterRect, widgetRect), "under half");
+        Native.RECT observedWidget = new Native.RECT { Left = 2292, Top = 1396, Right = 2337, Bottom = 1436 };
+        Native.RECT observedBlocker = new Native.RECT { Left = 2172, Top = 1248, Right = 2567, Bottom = 1400 };
+        Check("遮挡覆盖：实测顶部 4 像素重叠不算遮挡",
+            !Native.WindowBlocksWidget(true, false, false, 999, ownPid, observedBlocker, observedWidget), "4px");
+        Check("遮挡覆盖：全屏矩形算遮挡",
+            Native.WindowBlocksWidget(true, false, false, 999, ownPid, screenRect, widgetRect), "screen");
+        Check("遮挡覆盖比例：观测几何为 0.1",
+            Math.Abs(Native.WidgetCoverage(observedBlocker, observedWidget) - 0.1) < 1e-9, "coverage 0.1");
+        Check("遮挡覆盖比例：不相交为 0",
+            Native.WidgetCoverage(missRect, widgetRect) == 0, "coverage 0");
         // 挂件被遮挡隐藏时要把托盘图标放回来，否则遮挡期间两边都看不到电量。
         Check("遮挡：托盘图标兜底显示",
             TrayIconPolicy.ShowTrayIcon("aggregate", false), "tray back");

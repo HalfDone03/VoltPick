@@ -590,8 +590,41 @@ namespace DeviceBattery
         private static extern int DwmGetWindowAttribute(IntPtr hwnd, int dwAttribute, out int pvAttribute, int cbAttribute);
 
         /// <summary>
+        /// 遮挡覆盖门槛：窗口矩形至少要压住挂件一半面积才算遮挡。
+        /// 实测一个只压住挂件顶部 4px 的置顶 WPF 浮窗（覆盖 10%）就足以让旧判据
+        /// 「矩形相交即遮挡」把整个挂件藏掉约 15 秒，电量于是跳回通知区托盘图标。
+        /// 全屏游戏、全屏视频、整块盖过来的窗口都远超这个门槛。
+        /// </summary>
+        private const double OcclusionMinCoverage = 0.5;
+
+        /// <summary>
+        /// 窗口矩形覆盖挂件矩形的面积比例，取值 [0,1]。
+        /// 任一矩形为空、不相交或挂件面积为 0 时返回 0。纯函数，便于断言。
+        /// </summary>
+        internal static double WidgetCoverage(RECT windowRect, RECT widgetRect)
+        {
+            int widgetWidth = widgetRect.Right - widgetRect.Left;
+            int widgetHeight = widgetRect.Bottom - widgetRect.Top;
+            if (widgetWidth <= 0 || widgetHeight <= 0)
+            {
+                return 0;
+            }
+            int left = Math.Max(windowRect.Left, widgetRect.Left);
+            int top = Math.Max(windowRect.Top, widgetRect.Top);
+            int right = Math.Min(windowRect.Right, widgetRect.Right);
+            int bottom = Math.Min(windowRect.Bottom, widgetRect.Bottom);
+            if (right <= left || bottom <= top)
+            {
+                return 0;
+            }
+            double ratio = (double)(right - left) * (bottom - top) / ((double)widgetWidth * widgetHeight);
+            return Math.Min(1.0, ratio);
+        }
+
+        /// <summary>
         /// 判断一个顶层窗口是否会把自己的像素压在挂件上。纯函数，便于断言过滤规则。
         /// 本进程的窗口（挂件、卡片、面板、菜单）必须忽略，否则挂件会被自己挡住。
+        /// 仅矩形相交还不够：覆盖面积必须达到挂件的一半（见 OcclusionMinCoverage）。
         /// </summary>
         internal static bool WindowBlocksWidget(bool visible, bool iconic, bool cloaked,
             uint windowPid, uint ownPid, RECT windowRect, RECT widgetRect)
@@ -605,8 +638,37 @@ namespace DeviceBattery
             {
                 return false;
             }
-            return windowRect.Left < widgetRect.Right && windowRect.Right > widgetRect.Left &&
-                   windowRect.Top < widgetRect.Bottom && windowRect.Bottom > widgetRect.Top;
+            return WidgetCoverage(windowRect, widgetRect) >= OcclusionMinCoverage;
+        }
+
+        /// <summary>
+        /// 返回「类名 PID 矩形」的一行摘要，供隐藏挂件时把遮挡者写进日志。
+        /// 任何一步失败都返回「未知」，诊断本身绝不抛异常。
+        /// </summary>
+        internal static string DescribeWindow(IntPtr hwnd)
+        {
+            try
+            {
+                if (hwnd == IntPtr.Zero)
+                {
+                    return "未知";
+                }
+                StringBuilder className = new StringBuilder(256);
+                GetClassName(hwnd, className, className.Capacity);
+                uint pid;
+                GetWindowThreadProcessId(hwnd, out pid);
+                RECT rect;
+                if (!GetWindowRect(hwnd, out rect))
+                {
+                    return string.Format("类名={0} PID={1} 矩形=未知", className, pid);
+                }
+                return string.Format("类名={0} PID={1} 矩形={2},{3}-{4},{5}",
+                    className, pid, rect.Left, rect.Top, rect.Right, rect.Bottom);
+            }
+            catch (Exception)
+            {
+                return "未知";
+            }
         }
 
         private static bool IsCloaked(IntPtr hwnd)
@@ -626,12 +688,21 @@ namespace DeviceBattery
         }
 
         /// <summary>
-        /// 从顶层开始沿 z-order 向下找到任务栏；途中与本进程挂件矩形相交的可见顶层窗口就是遮挡者。
+        /// 从顶层开始沿 z-order 向下找到任务栏；途中与本进程挂件矩形相交、覆盖面积达到挂件
+        /// 一半的可见顶层窗口就是遮挡者，同时通过 blockerHwnd 返回它以便写日志。
         /// 返回 false 表示任务栏不在 z-order 链上（暂时无法判断），不是「被遮挡」。
+        /// <para>
+        /// 不要在遇到挂件自身句柄时提前返回：挂件是置顶窗口，每次渲染都会
+        /// SetWindowPos(HwndTopMost) 把自己提回最上层，真正盖住任务栏的全屏窗口反而排在它下面。
+        /// 提前停下会让全屏时挂件一直浮在游戏画面上。挂件自身由 WindowBlocksWidget 的
+        /// ownPid 分支忽略。
+        /// </para>
         /// </summary>
-        public static bool TryIsWidgetOccluded(IntPtr taskbar, RECT widgetRect, out bool occluded)
+        public static bool TryIsWidgetOccluded(IntPtr taskbar, RECT widgetRect, out bool occluded,
+            out IntPtr blockerHwnd)
         {
             occluded = false;
+            blockerHwnd = IntPtr.Zero;
             try
             {
                 if (taskbar == IntPtr.Zero || !IsWindow(taskbar))
@@ -655,6 +726,7 @@ namespace DeviceBattery
                             IsCloaked(current), windowPid, ownPid, windowRect, widgetRect))
                         {
                             occluded = true;
+                            blockerHwnd = current;
                             return true;
                         }
                     }
@@ -664,6 +736,8 @@ namespace DeviceBattery
             }
             catch (Exception)
             {
+                occluded = false;
+                blockerHwnd = IntPtr.Zero;
                 return false;
             }
         }
