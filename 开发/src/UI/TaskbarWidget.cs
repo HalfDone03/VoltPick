@@ -37,8 +37,6 @@ namespace DeviceBattery
         private int _height;
         private bool _light;
         private TaskbarStripLayout _layout;
-        private TaskbarCard _card;
-        private int _hoverIndex = -1;
         private int _screenX;
         private int _screenY;
         private string _renderKey;
@@ -148,7 +146,6 @@ namespace DeviceBattery
             _running = false;
             _visibilityCheck.Stop();
             DisposeWheel();
-            HideCard();
             if (Visible) { Hide(); }
             NotifyDisplayStateIfChanged();
         }
@@ -326,10 +323,9 @@ namespace DeviceBattery
                 _visibleStreak = 0;
                 if (!_hiddenByOcclusion && _occludedStreak >= 1)
                 {
-                    // 钩子、悬停卡片、窗口本体一起收掉，避免残留任何可见元素。
+                    // 钩子和窗口本体一起收掉，避免残留任何可见元素。
                     _hiddenByOcclusion = true;
                     DisposeWheel();
-                    HideCard();
                     if (Visible) { Hide(); }
                     Log.Info("任务栏被遮挡，挂件已隐藏");
                     Log.Info("遮挡窗口：" + Native.DescribeWindow(blockerHwnd));
@@ -400,7 +396,6 @@ namespace DeviceBattery
                 // 已经画过一次才允许隐藏：启动瞬间任务栏可能还没就位，
                 // 那时 Hide 会造成一帧闪烁，看起来像闪一下就不见了。
                 DisposeWheel();
-                HideCard();
                 if (_painted && Visible) { Hide(); }
                 NotifyDisplayStateIfChanged();
                 return;
@@ -436,7 +431,6 @@ namespace DeviceBattery
                     Invalidate();
                 }
                 InstallWheel();
-                RefreshHoverCard();
                 return;
             }
             _lastX = x;
@@ -449,7 +443,6 @@ namespace DeviceBattery
                 _wheel.SetBounds(WidgetBounds());
             }
             InstallWheel();
-            RefreshHoverCard();
             if (needCompose)
             {
                 Invalidate();
@@ -598,7 +591,6 @@ namespace DeviceBattery
             {
                 _failed = true;
                 DisposeWheel();
-                HideCard();
                 if (Visible) { Hide(); }
                 Log.Warn("任务栏挂件暂时无法定位，已回退到托盘图标，将自动重试");
                 NotifyDisplayStateIfChanged();
@@ -652,13 +644,6 @@ namespace DeviceBattery
             }
 
             _items = items;
-            // 数据变成占位符后，原先的悬停卡片必须收掉，否则用户看到的是上一台设备的旧卡片。
-            if (_hoverIndex >= 0 && _hoverIndex < items.Count &&
-                items[_hoverIndex] != null && items[_hoverIndex].Placeholder)
-            {
-                _hoverIndex = -1;
-                HideCard();
-            }
             int found = -1;
             if (!string.IsNullOrEmpty(_currentKey))
             {
@@ -735,10 +720,6 @@ namespace DeviceBattery
             _currentKey = _items[next].Key;
             _renderKey = null;
             Render();
-            if (_hoverIndex >= 0)
-            {
-                ShowCard(next);
-            }
         }
 
         private void InstallWheel()
@@ -855,24 +836,6 @@ namespace DeviceBattery
             }
         }
 
-        protected override void OnMouseMove(MouseEventArgs e)
-        {
-            base.OnMouseMove(e);
-            int index = _layout == null ? -1 : _layout.HitTest(e.X);
-            if (index != _hoverIndex)
-            {
-                _hoverIndex = index;
-                if (index >= 0) ShowCard(index); else HideCard();
-            }
-        }
-
-        protected override void OnMouseLeave(EventArgs e)
-        {
-            base.OnMouseLeave(e);
-            _hoverIndex = -1;
-            HideCard();
-        }
-
         protected override void OnMouseClick(MouseEventArgs e)
         {
             base.OnMouseClick(e);
@@ -929,36 +892,6 @@ namespace DeviceBattery
             return device == null;
         }
 
-        /// <summary>
-        /// 按当前指针重新命中测试刷新悬停卡片：布局、设备列表或选中设备变了，
-        /// 即使鼠标没移动也要跟上，离开挂件或变成占位符就隐藏。
-        /// </summary>
-        private void RefreshHoverCard()
-        {
-            if (_layout == null) { return; }
-            int clientX = Cursor.Position.X - Left;
-            int index = _layout.HitTest(clientX);
-            if (index != _hoverIndex)
-            {
-                _hoverIndex = index;
-                if (index >= 0) { ShowCard(index); } else { HideCard(); }
-            }
-        }
-
-        private void ShowCard(int index)
-        {
-            if (index < 0 || index >= _items.Count) return;
-            DeviceState device = _items[index].Device;
-            if (device == null) return;
-            if (_card == null || _card.IsDisposed) _card = new TaskbarCard();
-            _card.ShowFor(device, _screenX, _screenY - 8, _light);
-        }
-
-        private void HideCard()
-        {
-            if (_card != null && !_card.IsDisposed) _card.HideCard();
-        }
-
         protected override void OnPaint(PaintEventArgs e)
         {
             if (_layout == null) return;
@@ -1011,7 +944,6 @@ namespace DeviceBattery
             {
                 DisposeWheel();
                 DisposeFonts();
-                if (_card != null && !_card.IsDisposed) _card.Dispose();
             }
             base.Dispose(disposing);
         }

@@ -497,7 +497,7 @@ namespace DeviceBattery
         }
 
         // ---- 任务栏显示专用色（取自 BatteryHub 的配色，按明暗两套）----
-        // 这些是任务栏条/悬浮卡片用的色，和面板的 LevelColor 分开，避免互相影响。
+        // 这些是任务栏挂件用的色，和面板的 LevelColor 分开，避免互相影响。
         public static Color TaskbarForeground(bool light)
         {
             return light ? Color.FromArgb(0, 0, 0) : Color.FromArgb(255, 255, 255);

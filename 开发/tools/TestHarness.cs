@@ -36,7 +36,6 @@ internal static class TestHarness
     //   + 7（图标样式三档字体、三档互不相同、充电绿、充满蓝、低电红）
     //   + 2（挂件显示时仍需通知通道、通知通道与托盘可见性解耦）
     //   + 3（底色采样在挂件左侧、不与挂件重叠、缓存键含位置）
-    //   + 1（悬停卡片窗口样式）
     //   + 1（占位符点击有响应）
     //   + 3（靠右：个位数更靠右、两位数更靠右、三位数贴左边）
     //   + 3（续航明确未充电、续航传 null、PaintFont 共享实例）
@@ -53,7 +52,8 @@ internal static class TestHarness
     //   + 2（历史统计页绘制不抛异常、绘制后共享 PaintFont 字体仍可用）= 633。
     //   + 7（遮挡面积门槛：全覆盖、恰好一半、不足一半、实测顶部 4 像素重叠不遮挡、
     //         全屏矩形算遮挡，覆盖比例纯函数 0.1 与不相交 0）= 640。
-    private const int ExpectedChecks = 640;
+    //   - 1（移除任务栏悬停卡片，删掉它的窗口样式断言）= 639。
+    private const int ExpectedChecks = 639;
 
     private static int _passed;
     private static int _failed;
@@ -2547,11 +2547,6 @@ internal static class TestHarness
                 || !TaskbarBackdrop.CacheMatchesPosition(2200, 45, 32),
             "cache key");
 
-        // 悬停卡片必须是工具窗口且不抢焦点（任务栏也是 Topmost，不设会被盖住，
-        // 抢焦点会让挂件一失焦就触发收起，卡片刚出来就被自己关掉）。
-        Check("悬停卡片窗口样式",
-            TaskbarCard.NoActivateToolStyle == (0x08000000 | 0x00000080),
-            TaskbarCard.NoActivateToolStyle.ToString("X8"));
         // 占位符状态点挂件也要有反应，否则用户以为程序卡死。
         DeviceState clickDevice = new DeviceState();
         Check("占位符点击有响应", TaskbarWidget.IsPlaceholderDevice(null), "placeholder click");
