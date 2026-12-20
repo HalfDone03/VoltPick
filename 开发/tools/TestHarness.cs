@@ -54,7 +54,7 @@ internal static class TestHarness
     //         全屏矩形算遮挡，覆盖比例纯函数 0.1 与不相交 0）= 640。
     //   - 1（移除任务栏悬停卡片，删掉它的窗口样式断言）= 639。
     //   + 3（明暗重读：任务栏几何未变不读注册表、句柄变了要重读、高度变了要重读）= 642。
-    private const int ExpectedChecks = 642;
+    private const int ExpectedChecks = 645;
 
     private static int _passed;
     private static int _failed;
@@ -2557,6 +2557,11 @@ internal static class TestHarness
             TaskbarWidget.TaskbarGeometryChanged(trayHandle, 48, new IntPtr(0x5678), 48), "handle");
         Check("明暗重读：任务栏高度变了要重读",
             TaskbarWidget.TaskbarGeometryChanged(trayHandle, 48, trayHandle, 40), "height");
+
+        // 系统偏好变化事件很频繁，明暗没翻转就不该清渲染指纹强制重排。
+        Check("明暗未变不强制重排", !TaskbarWidget.TaskbarThemeChanged(false, false), "same-dark");
+        Check("明暗未变不强制重排（亮色）", !TaskbarWidget.TaskbarThemeChanged(true, true), "same-light");
+        Check("明暗翻转才强制重排", TaskbarWidget.TaskbarThemeChanged(false, true), "flip");
 
         // 占位符状态点挂件也要有反应，否则用户以为程序卡死。
         DeviceState clickDevice = new DeviceState();

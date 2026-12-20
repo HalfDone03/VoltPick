@@ -561,16 +561,31 @@ namespace DeviceBattery
             return key.ToString();
         }
 
-        /// <summary>系统任务栏明暗/主题变化时强制重算一次；每秒轮询本身不读注册表。</summary>
+        /// <summary>
+        /// 系统任务栏明暗/主题变化时刷新一次；每秒轮询本身不读注册表。
+        /// 只有明暗真的翻转才清掉渲染指纹强制重排：系统偏好变化事件很频繁
+        /// （改颜色、改显示设置都会来），明暗没变时保留指纹，Render 走
+        /// 「位置和内容都没变」的快路径，不再每来一次事件就重排重绘一次。
+        /// </summary>
         internal void RefreshTheme()
         {
-            _light = Theme.IsSystemTaskbarDark() == false;
-            _renderKey = null;
+            bool light = Theme.IsSystemTaskbarDark() == false;
+            if (TaskbarThemeChanged(_light, light))
+            {
+                _light = light;
+                _renderKey = null;
+            }
             if (_running)
             {
                 _nextRetryAt = DateTime.MinValue;
                 Render();
             }
+        }
+
+        /// <summary>任务栏明暗是否真的翻转了。没翻转就不该清渲染指纹强制重排。</summary>
+        internal static bool TaskbarThemeChanged(bool previousLight, bool light)
+        {
+            return previousLight != light;
         }
 
         /// <summary>
