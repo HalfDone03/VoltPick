@@ -18,10 +18,12 @@ using System.IO.Compression;
 //   2. 逐次 2×2 盒式减半，先降到目标尺寸的 2 倍以内（相当于做 mipmap，避免细密纹理走样）；
 //   3. 最后一次用 Catmull-Rom 重采样，核宽随缩小倍率放大（面积加权，等价于带预滤波的缩放）；
 //   4. 回 sRGB 后按尺寸分档做轻锐化 + 轻微对比/饱和度提升（16～24px 靠锐化才立得住）；
-//   5. 四角按 18% 半径做抗锯齿圆角，透明区同时写进 AND 掩码（老式 16/24 位显示不会变黑角）。
-// 大尺寸帧（64 及以上）写成 PNG 条目，16～48 保留 BMP 形式的 DIB：
-// PNG 把 256 帧从 270 KB 压到约 91 KB；.NET Framework 4.8 实测 PNG 条目在 64+ 可正常加载，
-// 小尺寸用 DIB 最稳（老式图标路径与 Shell 小图标都直接读 DIB）。
+//   5. 四角按 18% 半径做抗锯齿圆角，圆角外的透明像素 alpha=0。
+// 10 帧全部写成 PNG 条目（16～48 也是）：PNG 的 alpha 通道直接带过渡，不必再写 AND 掩码。
+// Win32 LoadImage 对 16～256 十个尺寸逐像素解出正确结果；Shell 的 16/32/48/256 图像列表
+// 与 ExtractAssociatedIcon 取到的图标也和旧版 DIB 图标一致（48 的 alpha 还更准）。
+// 注意 .NET Framework 的 Icon.ToBitmap() 对 PNG 条目（不分大小）会返回错色，不能当像素基准；
+// 逐帧真值以 Pillow 解码或 Win32 LoadImage 为准。
 // 自己写 PNG 是因为 Bitmap.Save 对每行都用 filter 0（不过滤），照片渐变压不动；
 // 这里逐行在 0–4 五种滤波器里挑绝对值和最小的一种，再用 zlib 包装的 DeflateStream 压
 // （实测等同 zlib 第 6 档，已是 Framework 能拿到的最好一档）。
@@ -30,7 +32,6 @@ using System.IO.Compression;
 internal static class MakeIcon
 {
     private static readonly int[] Sizes = new int[] { 16, 20, 24, 32, 40, 48, 64, 96, 128, 256 };
-    private const int PngFromSize = 64;
     private const float CornerRadiusRatio = 0.18f;
 
     // 注意力图（见 BuildEnergy）：小尺寸裁到视觉重心用。
@@ -78,7 +79,7 @@ internal static class MakeIcon
         {
             using (Bitmap bmp = Render(master, mw, mh, Sizes[i]))
             {
-                blobs[i] = Sizes[i] >= PngFromSize ? ToPng(bmp) : ToDib(bmp);
+                blobs[i] = ToPng(bmp);
                 if (dump != null)
                 {
                     bmp.Save(Path.Combine(dump, "icon-" + Sizes[i].ToString() + ".png"), ImageFormat.Png);
@@ -732,50 +733,6 @@ internal static class MakeIcon
         return dx * dx + dy * dy <= radius * radius;
     }
 
-    private static byte[] ToDib(Bitmap bmp)
-    {
-        int w = bmp.Width;
-        int h = bmp.Height;
-        int stride = w * 4;
-        int maskStride = ((w + 31) / 32) * 4;
-        int size = 40 + stride * h + maskStride * h;
-        byte[] data = new byte[size];
-
-        BitmapData bd = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
-        try
-        {
-            WriteInt(data, 0, 40);
-            WriteInt(data, 4, w);
-            WriteInt(data, 8, h * 2);
-            WriteShort(data, 12, 1);
-            WriteShort(data, 14, 32);
-            WriteInt(data, 20, stride * h);
-            for (int row = 0; row < h; row++)
-            {
-                IntPtr p = new IntPtr(bd.Scan0.ToInt64() + (long)(h - 1 - row) * bd.Stride);
-                System.Runtime.InteropServices.Marshal.Copy(p, data, 40 + row * stride, stride);
-            }
-            // AND 掩码：alpha 低于一半的像素记为透明，老式 16/24 位显示下圆角不会发黑。
-            int maskOffset = 40 + stride * h;
-            for (int row = 0; row < h; row++)
-            {
-                for (int col = 0; col < w; col++)
-                {
-                    if (data[40 + row * stride + col * 4 + 3] < 128)
-                    {
-                        int bit = maskOffset + row * maskStride + (col >> 3);
-                        data[bit] |= (byte)(0x80 >> (col & 7));
-                    }
-                }
-            }
-        }
-        finally
-        {
-            bmp.UnlockBits(bd);
-        }
-        return data;
-    }
-
     /// <summary>
     /// 把 32 位位图写成 8 位 RGBA 的 PNG（color type 6）。
     /// 不用 Bitmap.Save：它对每行都写 filter 0，渐变/抗锯齿边几乎压不动。
@@ -1006,15 +963,4 @@ internal static class MakeIcon
         }
     }
 
-    private static void WriteInt(byte[] buffer, int offset, int value)
-    {
-        byte[] bytes = BitConverter.GetBytes(value);
-        Buffer.BlockCopy(bytes, 0, buffer, offset, 4);
-    }
-
-    private static void WriteShort(byte[] buffer, int offset, short value)
-    {
-        byte[] bytes = BitConverter.GetBytes(value);
-        Buffer.BlockCopy(bytes, 0, buffer, offset, 2);
-    }
 }

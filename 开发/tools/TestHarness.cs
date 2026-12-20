@@ -55,10 +55,10 @@ internal static class TestHarness
     //   - 1（移除任务栏悬停卡片，删掉它的窗口样式断言）= 639。
     //   + 3（明暗重读：任务栏几何未变不读注册表、句柄变了要重读、高度变了要重读）= 642。
     //   + 3（明暗未翻转不再强制重排）= 645。
-    //   + 7（图标打包：10 帧、64+ 为 PNG、16–48 为 DIB、ico/exe 体积预算、各尺寸可解码、exe 图标可提取）
+    //   + 7（图标打包：10 帧、10 帧全为 PNG、ico/exe 体积预算、各尺寸可解码、exe 图标可提取）
     //   + 1（轮转只保留两份备份）= 653
     //   + 6（空闲工作集回收决策：可见/未满 60 秒/满 60 秒/不足 300 秒/满 300 秒/时钟回拨）= 659。
-    //   + 2（PNG 帧改用逐行自适应滤波后：PNG 合计 ≤155000、256 帧 ≤100000 字节）= 661。
+    //   + 2（PNG 帧改用逐行自适应滤波后：PNG 合计 ≤170000、256 帧 ≤100000 字节）= 661。
     private const int ExpectedChecks = 661;
 
     private static int _passed;
@@ -79,7 +79,7 @@ internal static class TestHarness
     }
 
     /// <summary>
-    /// 图标打包回归：大尺寸帧走 PNG 条目，小尺寸保留 DIB；
+    /// 图标打包回归：10 帧全部走 PNG 条目；
     /// 体积预算钉死，防止后续不小心又退回全 DIB 的 419 KB。
     /// </summary>
     private static void CheckIconPackaging()
@@ -89,9 +89,10 @@ internal static class TestHarness
         byte[] bytes = File.ReadAllBytes(icoPath);
         int count = BitConverter.ToUInt16(bytes, 4);
         Check("app.ico 含 10 帧", count == 10, count + " 帧");
-        bool smallDib = true;
         bool largePng = true;
+        bool smallPng = true;
         int pngCount = 0;
+        int smallCount = 0;
         for (int i = 0; i < count; i++)
         {
             int entry = 6 + i * 16;
@@ -107,13 +108,13 @@ internal static class TestHarness
             {
                 if (isPng) pngCount++; else largePng = false;
             }
-            else if (isPng)
+            else
             {
-                smallDib = false;
+                if (isPng) smallCount++; else smallPng = false;
             }
         }
         Check("64 以上帧都是 PNG 条目", largePng && pngCount == 4, pngCount + " 个 PNG");
-        Check("16–48 帧保留 DIB", smallDib, "small dib");
+        Check("16–48 帧也是 PNG 条目", smallPng, smallCount + "/6 个小尺寸 PNG");
         Check("app.ico 不超过 180000 字节", bytes.Length <= 180000, bytes.Length.ToString());
         Check("VoltPick.exe 不超过 590000 字节", new FileInfo(exePath).Length <= 590000,
             new FileInfo(exePath).Length.ToString());
@@ -132,7 +133,7 @@ internal static class TestHarness
                 if (side == 256) frame256 = length;
             }
         }
-        Check("PNG 帧合计不超过 155000 字节", pngTotal <= 155000, pngTotal.ToString());
+        Check("PNG 帧合计不超过 170000 字节", pngTotal <= 170000, pngTotal.ToString());
         Check("256 帧 PNG 不超过 100000 字节", frame256 > 0 && frame256 <= 100000, frame256.ToString());
         bool allDecoded = true;
         int decoded = 0;
