@@ -3,6 +3,7 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
+using System.IO.Compression;
 
 // 把一张方图/照片转成多尺寸 .ico。
 //
@@ -19,8 +20,10 @@ using System.IO;
 //   4. 回 sRGB 后按尺寸分档做轻锐化 + 轻微对比/饱和度提升（16～24px 靠锐化才立得住）；
 //   5. 四角按 18% 半径做抗锯齿圆角，透明区同时写进 AND 掩码（老式 16/24 位显示不会变黑角）。
 // 大尺寸帧（64 及以上）写成 PNG 条目，16～48 保留 BMP 形式的 DIB：
-// PNG 把 256 帧从 270 KB 压到约 158 KB，exe 可省约 156 KB；.NET Framework 4.8 实测 PNG 条目在 64+ 可正常加载，
+// PNG 把 256 帧从 270 KB 压到约 91 KB；.NET Framework 4.8 实测 PNG 条目在 64+ 可正常加载，
 // 小尺寸用 DIB 最稳（老式图标路径与 Shell 小图标都直接读 DIB）。
+// 自己写 PNG 是因为 Bitmap.Save 对每行都用 filter 0（不过滤），照片渐变压不动；
+// 这里逐行在 0–4 五种滤波器里挑绝对值和最小的一种，再用 zlib 包装的 DeflateStream 压。
 internal static class MakeIcon
 {
     private static readonly int[] Sizes = new int[] { 16, 20, 24, 32, 40, 48, 64, 96, 128, 256 };
@@ -770,13 +773,192 @@ internal static class MakeIcon
         return data;
     }
 
+    /// <summary>
+    /// 把 32 位位图写成 8 位 RGBA 的 PNG（color type 6）。
+    /// 不用 Bitmap.Save：它对每行都写 filter 0，渐变/抗锯齿边几乎压不动。
+    /// 这里逐行试 0–4 五种滤波器，取「有符号绝对值和」最小的那个，
+    /// 再用 DeflateStream 压出原始 deflate 流，手工包 zlib 头和 Adler-32。
+    /// </summary>
     private static byte[] ToPng(Bitmap bmp)
     {
-        using (MemoryStream ms = new MemoryStream())
+        int w = bmp.Width;
+        int h = bmp.Height;
+        int stride = w * 4;
+        byte[] rows = new byte[h * (1 + stride)];
+        byte[] current = new byte[stride];
+        byte[] previous = new byte[stride];
+        byte[] candidate = new byte[stride];
+        byte[] best = new byte[stride];
+        BitmapData bd = bmp.LockBits(new Rectangle(0, 0, w, h), ImageLockMode.ReadOnly,
+            PixelFormat.Format32bppArgb);
+        try
         {
-            bmp.Save(ms, ImageFormat.Png);
-            return ms.ToArray();
+            for (int y = 0; y < h; y++)
+            {
+                IntPtr p = new IntPtr(bd.Scan0.ToInt64() + (long)y * bd.Stride);
+                System.Runtime.InteropServices.Marshal.Copy(p, current, 0, stride);
+                // GDI+ 的 32bppArgb 内存顺序是 B,G,R,A，PNG 要 R,G,B,A。
+                for (int x = 0; x < w; x++)
+                {
+                    int i = x * 4;
+                    byte b = current[i];
+                    current[i] = current[i + 2];
+                    current[i + 2] = b;
+                }
+                int bestFilter = 0;
+                long bestScore = long.MaxValue;
+                for (int filter = 0; filter < 5; filter++)
+                {
+                    long score = 0;
+                    for (int i = 0; i < stride; i++)
+                    {
+                        int x = current[i];
+                        int a = i >= 4 ? current[i - 4] : 0;
+                        int b = previous[i];
+                        int c = i >= 4 ? previous[i - 4] : 0;
+                        int value;
+                        if (filter == 0) value = x;
+                        else if (filter == 1) value = x - a;
+                        else if (filter == 2) value = x - b;
+                        else if (filter == 3) value = x - ((a + b) >> 1);
+                        else value = x - Paeth(a, b, c);
+                        value &= 0xFF;
+                        candidate[i] = (byte)value;
+                        score += value < 128 ? value : 256 - value;
+                    }
+                    if (score < bestScore)
+                    {
+                        bestScore = score;
+                        bestFilter = filter;
+                        Buffer.BlockCopy(candidate, 0, best, 0, stride);
+                    }
+                }
+                int rowStart = y * (1 + stride);
+                rows[rowStart] = (byte)bestFilter;
+                Buffer.BlockCopy(best, 0, rows, rowStart + 1, stride);
+                Buffer.BlockCopy(current, 0, previous, 0, stride);
+            }
         }
+        finally
+        {
+            bmp.UnlockBits(bd);
+        }
+
+        byte[] compressed;
+        using (MemoryStream output = new MemoryStream())
+        {
+            output.WriteByte(0x78);
+            output.WriteByte(0x9C);
+            using (DeflateStream deflate = new DeflateStream(output, CompressionMode.Compress, true))
+            {
+                deflate.Write(rows, 0, rows.Length);
+            }
+            byte[] adler = BitConverter.GetBytes(Adler32(rows));
+            output.WriteByte(adler[3]);
+            output.WriteByte(adler[2]);
+            output.WriteByte(adler[1]);
+            output.WriteByte(adler[0]);
+            compressed = output.ToArray();
+        }
+
+        using (MemoryStream png = new MemoryStream())
+        {
+            png.Write(new byte[] { 0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A }, 0, 8);
+            byte[] ihdr = new byte[13];
+            WriteIntBig(ihdr, 0, w);
+            WriteIntBig(ihdr, 4, h);
+            ihdr[8] = 8;
+            ihdr[9] = 6;
+            ihdr[10] = 0;
+            ihdr[11] = 0;
+            ihdr[12] = 0;
+            WritePngChunk(png, "IHDR", ihdr, ihdr.Length);
+            WritePngChunk(png, "IDAT", compressed, compressed.Length);
+            WritePngChunk(png, "IEND", new byte[0], 0);
+            return png.ToArray();
+        }
+    }
+
+    private static int Paeth(int a, int b, int c)
+    {
+        int p = a + b - c;
+        int pa = Math.Abs(p - a);
+        int pb = Math.Abs(p - b);
+        int pc = Math.Abs(p - c);
+        if (pa <= pb && pa <= pc) return a;
+        if (pb <= pc) return b;
+        return c;
+    }
+
+    private static uint Adler32(byte[] data)
+    {
+        uint a = 1;
+        uint b = 0;
+        int i = 0;
+        while (i < data.Length)
+        {
+            int chunk = Math.Min(5552, data.Length - i);
+            for (int k = 0; k < chunk; k++, i++)
+            {
+                a += data[i];
+                b += a;
+            }
+            a %= 65521;
+            b %= 65521;
+        }
+        return (b << 16) | a;
+    }
+
+    private static readonly uint[] CrcTable = BuildCrcTable();
+
+    private static uint[] BuildCrcTable()
+    {
+        uint[] table = new uint[256];
+        for (uint n = 0; n < 256; n++)
+        {
+            uint c = n;
+            for (int k = 0; k < 8; k++)
+            {
+                c = (c & 1) != 0 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+            }
+            table[n] = c;
+        }
+        return table;
+    }
+
+    private static uint Crc32(byte[] data, int offset, int length)
+    {
+        uint c = 0xFFFFFFFFu;
+        for (int i = 0; i < length; i++)
+        {
+            c = CrcTable[(c ^ data[offset + i]) & 0xFF] ^ (c >> 8);
+        }
+        return c ^ 0xFFFFFFFFu;
+    }
+
+    private static void WritePngChunk(MemoryStream png, string type, byte[] data, int length)
+    {
+        byte[] header = new byte[4];
+        WriteIntBig(header, 0, length);
+        png.Write(header, 0, 4);
+        byte[] typeBytes = new byte[4];
+        for (int i = 0; i < 4; i++) typeBytes[i] = (byte)type[i];
+        png.Write(typeBytes, 0, 4);
+        if (length > 0) png.Write(data, 0, length);
+        byte[] crcInput = new byte[4 + length];
+        Buffer.BlockCopy(typeBytes, 0, crcInput, 0, 4);
+        if (length > 0) Buffer.BlockCopy(data, 0, crcInput, 4, length);
+        byte[] crc = new byte[4];
+        WriteIntBig(crc, 0, unchecked((int)Crc32(crcInput, 0, crcInput.Length)));
+        png.Write(crc, 0, 4);
+    }
+
+    private static void WriteIntBig(byte[] buffer, int offset, int value)
+    {
+        buffer[offset] = (byte)(value >> 24);
+        buffer[offset + 1] = (byte)(value >> 16);
+        buffer[offset + 2] = (byte)(value >> 8);
+        buffer[offset + 3] = (byte)value;
     }
 
     private static void Write(string path, byte[][] blobs)

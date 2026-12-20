@@ -58,7 +58,8 @@ internal static class TestHarness
     //   + 7（图标打包：10 帧、64+ 为 PNG、16–48 为 DIB、ico/exe 体积预算、各尺寸可解码、exe 图标可提取）
     //   + 1（轮转只保留两份备份）= 653
     //   + 6（空闲工作集回收决策：可见/未满 60 秒/满 60 秒/不足 300 秒/满 300 秒/时钟回拨）= 659。
-    private const int ExpectedChecks = 659;
+    //   + 2（PNG 帧改用逐行自适应滤波后：PNG 合计 ≤155000、256 帧 ≤100000 字节）= 661。
+    private const int ExpectedChecks = 661;
 
     private static int _passed;
     private static int _failed;
@@ -113,9 +114,26 @@ internal static class TestHarness
         }
         Check("64 以上帧都是 PNG 条目", largePng && pngCount == 4, pngCount + " 个 PNG");
         Check("16–48 帧保留 DIB", smallDib, "small dib");
-        Check("app.ico 不超过 270000 字节", bytes.Length <= 270000, bytes.Length.ToString());
-        Check("VoltPick.exe 不超过 700000 字节", new FileInfo(exePath).Length <= 700000,
+        Check("app.ico 不超过 180000 字节", bytes.Length <= 180000, bytes.Length.ToString());
+        Check("VoltPick.exe 不超过 590000 字节", new FileInfo(exePath).Length <= 590000,
             new FileInfo(exePath).Length.ToString());
+        int pngTotal = 0;
+        int frame256 = 0;
+        for (int i = 0; i < count; i++)
+        {
+            int entry = 6 + i * 16;
+            int side = bytes[entry] == 0 ? 256 : bytes[entry];
+            int length = BitConverter.ToInt32(bytes, entry + 8);
+            int offset = BitConverter.ToInt32(bytes, entry + 12);
+            bool isPng = length >= 8 && offset + 8 <= bytes.Length && bytes[offset] == 0x89;
+            if (isPng)
+            {
+                pngTotal += length;
+                if (side == 256) frame256 = length;
+            }
+        }
+        Check("PNG 帧合计不超过 155000 字节", pngTotal <= 155000, pngTotal.ToString());
+        Check("256 帧 PNG 不超过 100000 字节", frame256 > 0 && frame256 <= 100000, frame256.ToString());
         bool allDecoded = true;
         int decoded = 0;
         int[] sizes = new int[] { 16, 20, 24, 32, 40, 48, 64, 96, 128 };
