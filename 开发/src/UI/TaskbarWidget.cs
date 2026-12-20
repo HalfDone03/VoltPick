@@ -260,7 +260,8 @@ namespace DeviceBattery
                 Log.Info("任务栏已恢复，挂件重新定位");
                 TaskbarBackdrop.Invalidate();
             }
-            Render();
+            // 几何在上一步已枚举过，直接复用，避免 Render 再跑一轮同样的 FindWindow/FindWindowEx。
+            RenderWithGeometry(taskbar, taskbarRect, notifyRect);
         }
 
 
@@ -354,7 +355,23 @@ namespace DeviceBattery
         private void Render()
         {
             if (_failed && DateTime.Now < _nextRetryAt) { return; }
+            Native.RECT taskbarRect;
+            Native.RECT notifyRect;
+            IntPtr taskbar;
+            if (!Native.TryGetTaskbarGeometry(out taskbar, out taskbarRect, out notifyRect))
+            {
+                NoteFailure();
+                return;
+            }
+            RenderWithGeometry(taskbar, taskbarRect, notifyRect);
+        }
 
+        /// <summary>
+        /// 用已经取到的任务栏几何完成一次渲染。Reposition 刚枚举过任务栏，
+        /// 直接复用结果，省掉每 250ms 轮询里重复的一轮 FindWindow/FindWindowEx/GetWindowRect。
+        /// </summary>
+        private void RenderWithGeometry(IntPtr taskbar, Native.RECT taskbarRect, Native.RECT notifyRect)
+        {
             float factor = UiScale.RawFactor(this);
             int barHeight = TaskbarReferenceRenderer.HeightFor(factor);
             string key = BuildInstanceKey(factor, barHeight);
@@ -368,15 +385,6 @@ namespace DeviceBattery
                 _width = _layout.Width;
                 _height = _layout.Height;
                 _renderKey = key;
-            }
-
-            Native.RECT taskbarRect;
-            Native.RECT notifyRect;
-            IntPtr taskbar;
-            if (!Native.TryGetTaskbarGeometry(out taskbar, out taskbarRect, out notifyRect))
-            {
-                NoteFailure();
-                return;
             }
             if (_lastTrayHandle != taskbar || taskbarRect.Bottom - taskbarRect.Top != _height)
             {

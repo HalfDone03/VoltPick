@@ -718,9 +718,13 @@ namespace DeviceBattery
                         return true;
                     }
                     RECT windowRect;
-                    uint windowPid = 0;
-                    if (GetWindowRect(current, out windowRect))
+                    if (GetWindowRect(current, out windowRect) &&
+                        WidgetCoverage(windowRect, widgetRect) >= OcclusionMinCoverage)
                     {
+                        // 先做纯几何预筛：覆盖不到一半的窗口连状态查询都不必做，
+                        // 省掉绝大多数窗口上的 IsWindowVisible/IsIconic/DwmGetWindowAttribute 调用。
+                        // 是否算遮挡仍由 WindowBlocksWidget 这一个判据决定，行为不变。
+                        uint windowPid;
                         GetWindowThreadProcessId(current, out windowPid);
                         if (WindowBlocksWidget(IsWindowVisible(current), IsIconic(current),
                             IsCloaked(current), windowPid, ownPid, windowRect, widgetRect))
