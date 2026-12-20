@@ -22,11 +22,12 @@ namespace DeviceBattery
         private const uint SWP_SHOWWINDOW = 0x0040;
         private const uint SWP_NOSIZE = 0x0001;
         private const uint SWP_NOMOVE = 0x0002;
-        private const int CheckMs = 1000;
         // 全屏切换要快速响应：250ms 内挂件就该从游戏画面上消失。
+        // 只有一个轮询定时器：以前另有 1000ms 的 _check，两个都只调 Reposition，
+        // 每秒必然撞一次，白跑一整轮 z-order 枚举。现在用 _running 表示挂件在运行。
         private const int VisibilityCheckMs = 250;
 
-        private readonly Timer _check = new Timer();
+        private bool _running;
         private readonly Timer _visibilityCheck = new Timer();
         private BatterySnapshot _snapshot;
         private IntPtr _lastTrayHandle = IntPtr.Zero;
@@ -86,9 +87,7 @@ namespace DeviceBattery
             _width = UiScale.Px(this, 96);
             _height = UiScale.Px(this, 32);
             ClientSize = new Size(_width, _height);
-            _check.Interval = CheckMs;
-            _check.Tick += delegate { Reposition(); };
-            // 可见性用更快的定时器，遮挡/恢复不必等主轮询的 1 秒。
+            // 250ms 一轮：遮挡隐藏/恢复、任务栏几何变化都在这条轮询里处理。
             _visibilityCheck.Interval = VisibilityCheckMs;
             _visibilityCheck.Tick += delegate { Reposition(); };
             _light = Theme.IsSystemTaskbarDark() == false;
@@ -139,14 +138,14 @@ namespace DeviceBattery
             RefreshItems();
             // 必须先拿到有效任务栏几何、可见性和遮挡结果再 Show；
             // 否则会在 (0,0) 或屏幕顶部闪一个窗口，自动隐藏任务栏时还会残留。
-            _check.Start();
+            _running = true;
             _visibilityCheck.Start();
             Reposition();
         }
 
         public void Stop()
         {
-            _check.Stop();
+            _running = false;
             _visibilityCheck.Stop();
             DisposeWheel();
             HideCard();
@@ -183,7 +182,7 @@ namespace DeviceBattery
             // 必须每次重建选择：没有连接设备时挂件画的是 TaskbarItemFallback 的旧读数，
             // 旧指纹只看 ConnectedDevices 会永远不变化，30 分钟过期和名称/电量更新都追不上。
             RefreshItems();
-            if (_check.Enabled)
+            if (_running)
             {
                 Render();
             }
@@ -198,7 +197,7 @@ namespace DeviceBattery
             _renderKey = null;
             _lastX = int.MinValue;
             _lastY = int.MinValue;
-            if (_check.Enabled)
+            if (_running)
             {
                 _nextRetryAt = DateTime.MinValue;
                 Reposition();
@@ -220,7 +219,7 @@ namespace DeviceBattery
         {
             base.WndProc(ref m);
             if (m.Msg == Native.TaskbarCreatedMessage && m.Result == IntPtr.Zero &&
-                _check.Enabled)
+                _running)
             {
                 _nextRetryAt = DateTime.MinValue;
                 Reposition();
@@ -580,7 +579,7 @@ namespace DeviceBattery
         {
             _light = Theme.IsSystemTaskbarDark() == false;
             _renderKey = null;
-            if (_check.Enabled)
+            if (_running)
             {
                 _nextRetryAt = DateTime.MinValue;
                 Render();
@@ -1010,7 +1009,6 @@ namespace DeviceBattery
         {
             if (disposing)
             {
-                _check.Dispose();
                 DisposeWheel();
                 DisposeFonts();
                 if (_card != null && !_card.IsDisposed) _card.Dispose();
