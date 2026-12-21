@@ -3,14 +3,13 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
-using System.IO.Compression;
 
 // 把一张方图/照片转成多尺寸 .ico。
 //
 // 用法（不参与 build.ps1 / test.ps1，改了图标才手动跑一次）：
 //   %WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:exe ^
 //       /codepage:65001 /warn:4 /warnaserror+ /out:开发\tests\MakeIcon.exe ^
-//       /r:System.dll /r:System.Drawing.dll 开发\tools\MakeIcon.cs
+//       /r:System.dll /r:System.Drawing.dll 开发\tools\MakeIcon.cs 开发\tools\Deflate9.cs
 //   开发\tests\MakeIcon.exe 开发\assets\icon-source.jpg 开发\assets\app.ico [--dump <目录>]
 //
 // 采样链路（缩略图不糊、不出摩尔纹的关键）：
@@ -25,8 +24,8 @@ using System.IO.Compression;
 // 注意 .NET Framework 的 Icon.ToBitmap() 对 PNG 条目（不分大小）会返回错色，不能当像素基准；
 // 逐帧真值以 Pillow 解码或 Win32 LoadImage 为准。
 // 自己写 PNG 是因为 Bitmap.Save 对每行都用 filter 0（不过滤），照片渐变压不动；
-// 这里逐行在 0–4 五种滤波器里挑绝对值和最小的一种，再用 zlib 包装的 DeflateStream 压
-// （实测等同 zlib 第 6 档，已是 Framework 能拿到的最好一档）。
+// 这里逐行在 0–4 五种滤波器里挑绝对值和最小的一种，再由自写的 level-9 deflate 压缩
+// （哈希链 LZ77 + 长度受限 Huffman，等同 zlib 第 9 档；Framework 的 DeflateStream 只到第 6 档）。
 // 压缩前先把 alpha=0 像素的 RGB 归零：这些像素肉眼不可见，但圆角外沿残留的原图颜色
 // 会让行滤波多算一批字节，归零后显示结果逐像素不变，图标再省约 1.3 KB。
 internal static class MakeIcon
@@ -737,7 +736,7 @@ internal static class MakeIcon
     /// 把 32 位位图写成 8 位 RGBA 的 PNG（color type 6）。
     /// 不用 Bitmap.Save：它对每行都写 filter 0，渐变/抗锯齿边几乎压不动。
     /// 这里逐行试 0–4 五种滤波器，取「有符号绝对值和」最小的那个，
-    /// 再用 DeflateStream 压出原始 deflate 流，手工包 zlib 头和 Adler-32。
+    /// 再用自写的 level-9 deflate 压出原始 deflate 流，手工包 zlib 头和 Adler-32。
     /// </summary>
     private static byte[] ToPng(Bitmap bmp)
     {
@@ -821,11 +820,9 @@ internal static class MakeIcon
         using (MemoryStream output = new MemoryStream())
         {
             output.WriteByte(0x78);
-            output.WriteByte(0x9C);
-            using (DeflateStream deflate = new DeflateStream(output, CompressionMode.Compress, true))
-            {
-                deflate.Write(rows, 0, rows.Length);
-            }
+            output.WriteByte(0xDA);
+            byte[] deflate = Deflate9.Compress(rows);
+            output.Write(deflate, 0, deflate.Length);
             byte[] adler = BitConverter.GetBytes(Adler32(rows));
             output.WriteByte(adler[3]);
             output.WriteByte(adler[2]);

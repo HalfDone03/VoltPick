@@ -115,8 +115,8 @@ internal static class TestHarness
         }
         Check("64 以上帧都是 PNG 条目", largePng && pngCount == 4, pngCount + " 个 PNG");
         Check("16–48 帧也是 PNG 条目", smallPng, smallCount + "/6 个小尺寸 PNG");
-        Check("app.ico 不超过 180000 字节", bytes.Length <= 180000, bytes.Length.ToString());
-        Check("VoltPick.exe 不超过 590000 字节", new FileInfo(exePath).Length <= 590000,
+        Check("app.ico 不超过 166000 字节", bytes.Length <= 166000, bytes.Length.ToString());
+        Check("VoltPick.exe 不超过 567000 字节", new FileInfo(exePath).Length <= 567000,
             new FileInfo(exePath).Length.ToString());
         int pngTotal = 0;
         int frame256 = 0;
@@ -133,8 +133,8 @@ internal static class TestHarness
                 if (side == 256) frame256 = length;
             }
         }
-        Check("PNG 帧合计不超过 170000 字节", pngTotal <= 170000, pngTotal.ToString());
-        Check("256 帧 PNG 不超过 100000 字节", frame256 > 0 && frame256 <= 100000, frame256.ToString());
+        Check("PNG 帧合计不超过 166000 字节", pngTotal <= 166000, pngTotal.ToString());
+        Check("256 帧 PNG 不超过 91000 字节", frame256 > 0 && frame256 <= 91000, frame256.ToString());
         bool allDecoded = true;
         int decoded = 0;
         int[] sizes = new int[] { 16, 20, 24, 32, 40, 48, 64, 96, 128 };
