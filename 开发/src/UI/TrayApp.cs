@@ -446,10 +446,7 @@ namespace DeviceBattery
             {
                 text = primary.PercentOrZero.ToString();
                 color = TaskbarStripStyle.TrayIconColor(primary);
-                dim = primary.Status == DeviceStatus.Stale ||
-                      primary.Status == DeviceStatus.Sleeping ||
-                      primary.Status == DeviceStatus.Offline ||
-                      primary.Status == DeviceStatus.Error;
+                dim = TaskbarStripStyle.IsDim(primary);
                 charging = primary.Status == DeviceStatus.Charging;
             }
             else if (!_service.HasDiscovered)
@@ -512,11 +509,7 @@ namespace DeviceBattery
                 }
                 string text = device.HasValue ? device.PercentOrZero.ToString() : "—";
                 Color color = TaskbarStripStyle.TrayIconColor(device);
-                bool dim = !device.HasValue ||
-                           device.Status == DeviceStatus.Stale ||
-                           device.Status == DeviceStatus.Sleeping ||
-                           device.Status == DeviceStatus.Offline ||
-                           device.Status == DeviceStatus.Unsupported;
+                bool dim = TaskbarStripStyle.IsDim(device);
                 bool charging = device.Status == DeviceStatus.Charging;
                 SetIconFor(icon, text, color, dim, charging, device.Category);
                 SetTrayText(icon, device.DisplayName + " " +
@@ -1011,7 +1004,8 @@ namespace DeviceBattery
                 "device", StringComparison.Ordinal);
             string key = _iconSize + "|" + text + "|" + color.ToArgb() + "|" + dim + "|" +
                          charging + "|" + AppSettings.Current.DigitPercent + "|" + AppSettings.Current.IconStyle +
-                         "|" + AppSettings.Current.IconFont + "|" + withDevice + "|" + category;
+                         "|" + AppSettings.Current.IconFont + "|" + withDevice + "|" + category +
+                         "|" + Theme.IsSystemTaskbarDark();
             if (string.Equals(target.Tag as string, key, StringComparison.Ordinal))
             {
                 return;
@@ -1697,7 +1691,15 @@ namespace DeviceBattery
                 }
                 if (!Theme.ApplyIfSystemChanged())
                 {
-                    // 应用主题没变（例如只改了任务栏颜色/透明度）时，任务栏条仍要跟随系统明暗。
+                    // 应用主题没变（例如只改了任务栏明暗/颜色/透明度）时，挂件与托盘仍要
+                    // 跟随系统任务栏明暗；固定色模式下数字色不变但闪电色也随明暗变，
+                    // 所以必须清掉图标缓存并刷新，否则左/右闪电会停在旧配色。
+                    _tray.Tag = null;
+                    for (int i = 0; i < _separate.Count; i++)
+                    {
+                        _separate[i].Tag = null;
+                    }
+                    RefreshUi();
                     if (_taskbarWidget != null && !_taskbarWidget.IsDisposed)
                     {
                         _taskbarWidget.RefreshTheme();

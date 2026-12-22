@@ -10,7 +10,7 @@ namespace DeviceBattery
         /// 是否显示托盘图标。
         /// <para>displayMode 为 "separate" 时按设备分别出图标，挂件不参与，托盘照旧显示。</para>
         /// <para>
-        /// 没被遮挡、没被移出屏幕、窗口确实可见。它为真时隐藏托盘，避免同一电量出现两次；
+        /// 挂件没被遮挡、没被移出屏幕、窗口确实可见时隐藏托盘，避免同一电量出现两次。</para>
         internal static bool ShowTrayIcon(string displayMode, bool widgetActuallyShowing)
         {
             if (string.Equals(displayMode, "separate", System.StringComparison.Ordinal))

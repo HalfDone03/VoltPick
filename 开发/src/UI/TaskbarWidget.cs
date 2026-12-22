@@ -656,10 +656,8 @@ namespace DeviceBattery
                 item.PercentText = device.HasValue ? device.PercentOrZero.ToString() : "?";
                 item.Charging = device.Status == DeviceStatus.Charging;
                 item.Low = TaskbarStripStyle.IsLow(device);
-                item.Dim = device.Status == DeviceStatus.Sleeping ||
-                           device.Status == DeviceStatus.Stale ||
-                           device.Status == DeviceStatus.Offline ||
-                           TaskbarItemFallback.IsStale(device);
+                // 与托盘共用同一套淡化判据，避免同一台设备左/右深浅不一。
+                item.Dim = TaskbarStripStyle.IsDim(device);
                 item.Bluetooth = device.Transport == TransportKind.BluetoothLe ||
                                  device.Transport == TransportKind.BluetoothClassic;
                 item.Accent = TaskbarBrand.For(device);
@@ -675,6 +673,7 @@ namespace DeviceBattery
                 empty.Glyph = PlaceholderGlyph();
                 empty.PercentText = "\u2014";
                 empty.Placeholder = true;
+                empty.Dim = true;
                 items.Add(empty);
             }
 

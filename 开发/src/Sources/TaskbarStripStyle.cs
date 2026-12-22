@@ -151,6 +151,7 @@ namespace DeviceBattery
         internal static bool IsDim(DeviceState device)
         {
             return device == null || !device.HasValue ||
+                   !DeviceVisibility.IsDisplayable(device) ||
                    device.Status == DeviceStatus.Sleeping || device.Status == DeviceStatus.Stale ||
                    device.Status == DeviceStatus.Offline || device.Status == DeviceStatus.Error;
         }

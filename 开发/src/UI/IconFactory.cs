@@ -388,7 +388,14 @@ namespace DeviceBattery
         /// <summary>按任务栏明暗与是否充满取闪电色，与 TaskbarStripStyle.BoltColor 同源。</summary>
         internal static Color ChargingBoltColor(bool dark, bool full)
         {
-            return TaskbarStripStyle.BoltColor(!dark, full, false);
+            return ChargingBoltColor(dark, full, false);
+        }
+
+        /// <summary>按任务栏明暗、充满和淡化取闪电色；淡化时与挂件同为灰度。</summary>
+        internal static Color ChargingBoltColor(bool dark, bool full, bool dim)
+        {
+            Color color = TaskbarStripStyle.BoltColor(!dark, full, dim);
+            return dim ? Theme.Alpha(color, 170) : color;
         }
 
         private static bool IsFullPercent(string text)
@@ -624,13 +631,13 @@ namespace DeviceBattery
                         {
                             // 充电闪电与任务栏挂件同色；排在数字之后、图形之前。
                             DrawMask(g, bolt, x, rowY + (rowHeight - bolt.Height) / 2,
-                                ChargingBoltColor(Theme.IsSystemTaskbarDark(), IsFullPercent(text)));
+                                ChargingBoltColor(Theme.IsSystemTaskbarDark(), IsFullPercent(text), dim));
                             x += bolt.Width + (icon != null ? gap : 0);
                         }
                         if (useBadge)
                         {
                             Color boltColor = ChargingBoltColor(Theme.IsSystemTaskbarDark(),
-                                IsFullPercent(text));
+                                IsFullPercent(text), dim);
                             int badgeW = chargeBadge == null ? Math.Max(4, (int)Math.Round(5f * scale))
                                 : chargeBadge.Width;
                             int badgeH = chargeBadge == null ? Math.Max(5, (int)Math.Round(7f * scale))
@@ -790,17 +797,17 @@ namespace DeviceBattery
         private static void DrawDeviceBolt(Graphics graphics, int size, int left, int width, int band,
             bool dim, bool full)
         {
-            Color boltColor = ChargingBoltColor(Theme.IsSystemTaskbarDark(), full);
+            Color boltColor = ChargingBoltColor(Theme.IsSystemTaskbarDark(), full, dim);
             if (IconGlyphFamily() == null)
             {
                 int vw = Math.Max(4, (int)Math.Round(band * 0.65f));
                 int vh = Math.Max(5, (int)Math.Round(band * 0.90f));
-                DrawVectorBolt(graphics, left + (width - vw) / 2, (band - vh) / 2, vw, vh, boltColor, dim);
+                DrawVectorBolt(graphics, left + (width - vw) / 2, (band - vh) / 2, vw, vh, boltColor, false);
                 return;
             }
             DrawGlyphString(graphics, "\uE945",
                 new RectangleF(left, 0f, width, band),
-                Math.Max(6, (int)Math.Round(band * 0.85f)), boltColor, dim ? 170 : 255);
+                Math.Max(6, (int)Math.Round(band * 0.85f)), boltColor, 255);
         }
 
         private static void DrawCategoryGlyphFont(Graphics graphics, int size, RectangleF area,
@@ -1143,7 +1150,7 @@ namespace DeviceBattery
 
             if (bolt)
             {
-                DrawBolt(graphics, s, dim, color);
+                DrawBolt(graphics, s, dim);
             }
         }
 
@@ -1169,7 +1176,10 @@ namespace DeviceBattery
 
             if (bolt)
             {
-                DrawBoltShape(graphics, s, color, dim);
+                // 纯数字托盘（默认 digits 布局）的闪电也必须和挂件同源，
+                // 不能再按数字反色画黑/白，也不能把 100% 充满画成普通充电绿。
+                DrawBoltShape(graphics, s,
+                    ChargingBoltColor(Theme.IsSystemTaskbarDark(), IsFullPercent(text), dim), dim);
             }
         }
 
@@ -1829,9 +1839,9 @@ namespace DeviceBattery
                 (int)Math.Round(color.B + (target.B - color.B) * amount));
         }
 
-        private static void DrawBolt(Graphics graphics, float s, bool dim, Color background)
+        private static void DrawBolt(Graphics graphics, float s, bool dim)
         {
-            DrawBoltShape(graphics, s, Theme.ContrastText(background), dim);
+            DrawBoltShape(graphics, s, ChargingBoltColor(), dim);
         }
 
         private static void DrawBoltShape(Graphics graphics, float s, Color foreground, bool dim)

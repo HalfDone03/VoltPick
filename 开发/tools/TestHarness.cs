@@ -68,7 +68,10 @@ internal static class TestHarness
     //         充电色与槽位色且数字/闪电对比均 ≥4.5:1、带类别角标数字图标保留独立角标）= 684。
     //   + 7（挂件与托盘统一为跟随任务栏明暗的前景色 + 低电红 + 充电/充满闪电色，应用浅/深色主题
     //         切换不变色；低电挂件与托盘同色、充电闪电挂件与托盘同色）= 691。
-    private const int ExpectedChecks = 691;
+    //   + 7（纯数字托盘闪电与挂件同源且区分充满、应用主题切换不影响闪电、固定色下闪电随任务栏
+    //         明暗变化、淡化判据统一覆盖离线/异常/无读数）= 698。
+    //   + 2（淡化时托盘闪电与挂件同为灰度）= 700。
+    private const int ExpectedChecks = 700;
 
     private static int _passed;
     private static int _failed;
@@ -102,6 +105,45 @@ internal static class TestHarness
         int b = Math.Abs(pixel.R - other.R) + Math.Abs(pixel.G - other.G) +
             Math.Abs(pixel.B - other.B);
         return a < b;
+    }
+
+    /// <summary>统计图标里最接近指定目标色的实心像素。</summary>
+    private static int CountClosestPixels(Icon icon, Color target, Color other, Color third)
+    {
+        int count = 0;
+        using (Bitmap bmp = icon.ToBitmap())
+        {
+            for (int y = 0; y < bmp.Height; y++)
+            {
+                for (int x = 0; x < bmp.Width; x++)
+                {
+                    Color p = bmp.GetPixel(x, y);
+                    if (p.A > 180 && CloserTo(p, target, other) && CloserTo(p, target, third))
+                    {
+                        count++;
+                    }
+                }
+            }
+        }
+        return count;
+    }
+
+    private static bool IconBytesEqual(Icon first, Icon second)
+    {
+        using (MemoryStream a = new MemoryStream())
+        using (MemoryStream b = new MemoryStream())
+        {
+            first.Save(a);
+            second.Save(b);
+            byte[] left = a.ToArray();
+            byte[] right = b.ToArray();
+            if (left.Length != right.Length) return false;
+            for (int i = 0; i < left.Length; i++)
+            {
+                if (left[i] != right[i]) return false;
+            }
+            return true;
+        }
     }
 
     /// <summary>
@@ -216,6 +258,7 @@ internal static class TestHarness
         DeviceState device = new DeviceState();
         device.Id = "test";
         device.DisplayName = "Test";
+        device.Connected = true;
         device.LastReading = new BatteryReading();
         device.LastReading.Percent = percent;
         device.LastReading.Charging = charging;
@@ -2613,6 +2656,83 @@ internal static class TestHarness
             Check("自动配色休眠变淡",
                 TaskbarStripStyle.TrayIconColor(tray).ToArgb() ==
                 TaskbarStripStyle.DimForeground(lightTaskbar).ToArgb(), "sleep");
+
+            // 纯数字布局（trayIconLayout=digits）是默认托盘路径，它的闪电也必须走同一套色。
+            Color digitInk = Theme.TaskbarForeground(lightTaskbar);
+            Color chargingBolt = IconFactory.ChargingBoltColor(!lightTaskbar, false);
+            Color fullBolt = IconFactory.ChargingBoltColor(!lightTaskbar, true);
+            using (Icon charge88 = IconFactory.BuildDigits(32, "88", digitInk, false, 80, true, "soft", "auto"))
+            using (Icon full100 = IconFactory.BuildDigits(32, "100", digitInk, false, 80, true, "soft", "auto"))
+            {
+                Check("纯数字托盘充电闪电与挂件同色",
+                    CountClosestPixels(charge88, chargingBolt, digitInk, fullBolt) >= 10,
+                    chargingBolt.ToString());
+                Check("纯数字托盘充满闪电为充满蓝且普通充电不是蓝",
+                    CountClosestPixels(full100, fullBolt, digitInk, chargingBolt) >= 10 &&
+                    CountClosestPixels(charge88, fullBolt, digitInk, chargingBolt) == 0,
+                    fullBolt.ToString());
+            }
+            Theme.Apply("light");
+            using (Icon lightThemeIcon = IconFactory.BuildDigits(32, "88", digitInk, false, 80,
+                true, "soft", "auto"))
+            {
+                Theme.Apply("dark");
+                using (Icon darkThemeIcon = IconFactory.BuildDigits(32, "88", digitInk, false, 80,
+                    true, "soft", "auto"))
+                {
+                    Check("应用浅/深色主题切换后纯数字托盘闪电不变色",
+                        IconBytesEqual(lightThemeIcon, darkThemeIcon), "stable");
+                }
+            }
+            Check("固定色模式下闪电仍随任务栏明暗变化",
+                IconFactory.ChargingBoltColor(false).ToArgb() !=
+                IconFactory.ChargingBoltColor(true).ToArgb(), "taskbar-dependent");
+
+            DeviceState offline = Device(45, 0, 0, false);
+            offline.Status = DeviceStatus.Offline;
+            DeviceState error = Device(45, 0, 0, false);
+            error.Status = DeviceStatus.Error;
+            DeviceState unsupported = Device(45, 0, 0, false);
+            unsupported.Status = DeviceStatus.Unsupported;
+            Check("淡化判据统一覆盖离线与异常",
+                TaskbarStripStyle.IsDim(offline) && TaskbarStripStyle.IsDim(error) &&
+                TaskbarStripStyle.IsDim(unsupported) &&
+                !TaskbarStripStyle.IsDim(Device(45, 0, 0, false)),
+                "offline/error/unsupported");
+            Check("错误状态托盘数字为淡化灰",
+                TaskbarStripStyle.TrayIconColor(error).ToArgb() ==
+                TaskbarStripStyle.DimForeground(lightTaskbar).ToArgb(), "error");
+            DeviceState unknown = Device(0, 0, 0, false);
+            unknown.LastReading = null;
+            Check("无读数占位托盘为淡化色",
+                TaskbarStripStyle.TrayIconColor(unknown).ToArgb() ==
+                TaskbarStripStyle.DimForeground(lightTaskbar).ToArgb(), "unknown");
+            Color dimGray = Theme.Alpha(TaskbarStripStyle.DimForeground(lightTaskbar), 170);
+            Check("淡化时托盘闪电与挂件同为灰度",
+                IconFactory.ChargingBoltColor(!lightTaskbar, false, true).ToArgb() == dimGray.ToArgb(),
+                dimGray.ToString());
+            using (Icon dimCharge = IconFactory.BuildDigits(32, "88", digitInk, true, 80, true,
+                "soft", "auto"))
+            using (Icon dimPlain = IconFactory.BuildDigits(32, "88", digitInk, true, 80, false,
+                "soft", "auto"))
+            {
+                int grayBolt = CountClosestPixels(dimCharge, dimGray, chargingBolt, digitInk);
+                int greenInk = 0;
+                using (Bitmap bmp = dimCharge.ToBitmap())
+                {
+                    for (int y = 0; y < bmp.Height; y++)
+                    {
+                        for (int x = 0; x < bmp.Width; x++)
+                        {
+                            Color p = bmp.GetPixel(x, y);
+                            if (p.A > 180 && p.G > p.R + 30 && p.G > p.B + 30) greenInk++;
+                        }
+                    }
+                }
+                Check("纯数字托盘淡化闪电不再着充电绿或蓝",
+                    grayBolt >= 10 && greenInk == 0 && !IconBytesEqual(dimCharge, dimPlain),
+                    "gray=" + grayBolt + " green=" + greenInk);
+            }
         }
         finally
         {
