@@ -147,7 +147,7 @@ namespace DeviceBattery
 
         /// <summary>
         /// 托盘主图标：左边画电量数字，右边画设备图形（鼠标/键盘/耳机/手柄）。
-        /// 16–48px 用遮罩拼接的紧凑版，24px 以上用宽版；两套都是数字左、图形右。
+        /// 24px 以下用遮罩拼接的紧凑版，24px 及以上用宽版；两套都是数字左、图形右。
         /// </summary>
         public static Icon BuildDevice(int size, string text, Color color, bool dim,
             int digitPercent, bool charging, string style, string font, DeviceCategory category)
@@ -170,7 +170,7 @@ namespace DeviceBattery
                 {
                     // 占位文本（—、…）表示读不到电量：只画图形，不画电量条。
                     bool hasValue = known && !IsPlaceholderText(text);
-                    return BuildDeviceCompact(size, text, color, dim, charging, category, percent, hasValue);
+                    return BuildDeviceCompact(size, text, color, dim, charging, category, hasValue);
                 }
             }
             catch (Exception)
@@ -371,10 +371,11 @@ namespace DeviceBattery
         /// <summary>
         /// 托盘紧凑图标：电量数字在左、设备图形在右，两者并排。
         /// 数字在左（和用户要求一致），图形在右；充电时闪电跟在数字后、图形前，
-        /// 放不下时按「数字+图形+闪电 → 数字+图形 → 图形 → 数字」降级，不裁切不互相压。
+        /// 放不下时按「数字+图形+闪电 → 数字+图形 → 图形 → 数字」降级，不裁切不互相压；
+        /// 有数字但闪电整块让位时，在图标左上角留白补一个小闪电角标，保证充电态仍可辨识。
         /// </summary>
         private static Icon BuildDeviceCompact(int size, string text, Color color, bool dim, bool charging,
-            DeviceCategory category, int percent, bool hasValue)
+            DeviceCategory category, bool hasValue)
         {
             float scale = size / 16f;
             // 参考项目图标 16px / 数字 13px（比例 1.23）。16px 槽位按同比例缩：
@@ -386,6 +387,8 @@ namespace DeviceBattery
             GlyphMask icon = null;
             GlyphMask digits = null;
             GlyphMask bolt = null;
+            GlyphMask chargeBadge = null;
+            // 最终兜底只返回数字图标，避免异常路径把装饰图形也带出去。
             try
             {
                 string glyphText = DeviceGlyphFor(category);
@@ -451,6 +454,13 @@ namespace DeviceBattery
                     bolt = null;
                     totalWidth = MeasureRow(icon, digits, null, gap);
                 }
+                // 紧凑槽位通常连「数字 + 设备」都已经占满；闪电让位后别让充电态和普通态一样。
+                // 小角标放在左上角留白，作为最后兜底；不和数字、设备图形抢横向像素。
+                if (charging && bolt == null && digits != null && glyphFamily != null)
+                {
+                    chargeBadge = RenderMask("\uE945", glyphFamily, FontStyle.Regular,
+                        Math.Max(6, (int)Math.Round(8f * scale)), dim);
+                }
                 if (totalWidth <= 0)
                 {
                     return BuildDigits(size, text, color, dim, 80, charging, "soft", null);
@@ -469,8 +479,8 @@ namespace DeviceBattery
                         Color iconColor = dim ? Theme.Alpha(color, 200) : color;
                         if (digits != null)
                         {
-                            // 低电量数字变红，和参考项目一致。
-                            Color digitColor = percent <= 20 ? Theme.Red : color;
+                            // 颜色由调用方给出（自动配色 / 固定色 / 主题），不能把充电和固定色盖成红。
+                            Color digitColor = color;
                             if (dim) digitColor = Theme.Alpha(digitColor, 200);
                             DrawMask(g, digits, x, (size - digits.Height) / 2, digitColor);
                             x += digits.Width + (icon != null || bolt != null ? gap : 0);
@@ -480,6 +490,13 @@ namespace DeviceBattery
                             // 充电闪电用主题的充电色，和参考项目一致；排在数字之后、图形之前。
                             DrawMask(g, bolt, x, (size - bolt.Height) / 2, Theme.Charging);
                             x += bolt.Width + (icon != null ? gap : 0);
+                        }
+                        if (chargeBadge != null)
+                        {
+                            // 紧凑版正文字高贴合槽高，只有左上角通常留有透明边；角标不碰数字和图形。
+                            int badgeX = 0;
+                            int badgeY = Math.Max(0, (size - digits.Height) / 2 - chargeBadge.Height);
+                            DrawMask(g, chargeBadge, badgeX, badgeY, Theme.Charging);
                         }
                         if (icon != null)
                         {
@@ -498,6 +515,7 @@ namespace DeviceBattery
                 if (icon != null) icon.Bitmap.Dispose();
                 if (digits != null) digits.Bitmap.Dispose();
                 if (bolt != null) bolt.Bitmap.Dispose();
+                if (chargeBadge != null) chargeBadge.Bitmap.Dispose();
             }
         }
 

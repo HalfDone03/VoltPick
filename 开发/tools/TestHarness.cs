@@ -59,7 +59,10 @@ internal static class TestHarness
     //   + 1（轮转只保留两份备份）= 653
     //   + 6（空闲工作集回收决策：可见/未满 60 秒/满 60 秒/不足 300 秒/满 300 秒/时钟回拨）= 659。
     //   + 2（PNG 帧改用逐行自适应滤波后：PNG 合计 ≤170000、256 帧 ≤100000 字节）= 661。
-    private const int ExpectedChecks = 663;
+    //   + 2（第八轮：数字在左、图形在右；Zopfli 图标打包阈值收紧）= 663。
+    //   + 4（紧凑版 16/20/23px 有数字的充电态必须与普通态不同、低电数字保留调用方颜色、
+    //         角标不盖数字图形、角标颜色为 Theme.Charging；普通态也保留主题颜色）= 667。
+    private const int ExpectedChecks = 667;
 
     private static int _passed;
     private static int _failed;
@@ -2196,6 +2199,67 @@ internal static class TestHarness
         // 充电态至少要能正常渲染（16px 放不下三块时允许降级，但不能空白）。
         int chargeInk = DeviceInkTotal(16, "85", true);
         Check("充电态图标正常渲染", chargeInk >= 40, chargeInk.ToString());
+        bool compactChargeDiff = true;
+        bool badgeClear = true;
+        bool badgeColored = true;
+        string compactChargeDetail = "";
+        int[] compactChargeSizes = new int[] { 16, 20, 23 };
+        string[] compactChargeTexts = new string[] { "85", "100" };
+        for (int si = 0; si < compactChargeSizes.Length; si++)
+        {
+            int px = compactChargeSizes[si];
+            for (int ti = 0; ti < compactChargeTexts.Length; ti++)
+            {
+                string label = compactChargeTexts[ti];
+                int changed = DeviceDiffInk(px, label, true);
+                if (changed < 20)
+                {
+                    compactChargeDiff = false;
+                    compactChargeDetail = px + "px " + label + " -> " + changed;
+                }
+                using (Icon plain = IconFactory.BuildDevice(px, label, Theme.Green, false, 80,
+                    false, "soft", "auto", DeviceCategory.Mouse))
+                using (Icon charge = IconFactory.BuildDevice(px, label, Theme.Green, false, 80,
+                    true, "soft", "auto", DeviceCategory.Mouse))
+                using (Bitmap a = plain.ToBitmap())
+                using (Bitmap b = charge.ToBitmap())
+                {
+                    int lost = 0;
+                    int cyan = 0;
+                    for (int y = 0; y < px; y++)
+                    {
+                        for (int x = 0; x < px; x++)
+                        {
+                            Color p0 = a.GetPixel(x, y);
+                            Color p1 = b.GetPixel(x, y);
+                            if (p0.A >= 100 && p1.A < p0.A) lost++;
+                            if (p1.A > 0 && p1.B > p1.G + 5 && p1.G > p1.R + 8) cyan++;
+                        }
+                    }
+                    if (lost > 0) badgeClear = false;
+                    if (cyan == 0) badgeColored = false;
+                }
+            }
+        }
+        Check("16/20/23px 充电态与普通态可区分", compactChargeDiff, compactChargeDetail);
+        Check("紧凑充电角标不盖数字图形", badgeClear, badgeClear ? "clear" : "overlap");
+        Check("紧凑充电角标使用充电色", badgeColored, badgeColored ? "cyan" : "missing");
+        // 低电时颜色由托盘调用方决定：固定色、充电绿不应被紧凑绘制器硬写成红色。
+        using (Icon chargingLow = IconFactory.BuildDevice(16, "15", Theme.TaskbarCharging(false),
+            false, 80, true, "soft", "auto", DeviceCategory.Mouse))
+        using (Bitmap chargingLowBmp = chargingLow.ToBitmap())
+        {
+            int greenInk = 0;
+            for (int y = 0; y < 16; y++)
+            {
+                for (int x = 0; x < 12; x++)
+                {
+                    Color p = chargingLowBmp.GetPixel(x, y);
+                    if (p.A > 140 && p.G > p.R + 15) greenInk++;
+                }
+            }
+            Check("16px 低电充电保留充电色而非硬写红", greenInk >= 4, greenInk.ToString());
+        }
 
         // 24px 以上改为「数字 + 图形」并排：左侧是数字、右侧是设备图形。
         using (Icon wide = IconFactory.BuildDevice(24, "85", Theme.Green, false, 80,
@@ -3930,7 +3994,7 @@ internal static class TestHarness
 
     /// <summary>
     /// 同电量下「充电」与「不充电」两张设备图标的像素差异数：
-    /// 充电时右区画的是闪电而不是电量条，形状必须不同。
+    /// 充电态必须与普通态不同（大图标画闪电，紧凑版画角标兜底）。
     /// </summary>
     private static int DeviceDiffInk(int size, string text, bool charging)
     {

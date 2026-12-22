@@ -24,8 +24,8 @@ using System.IO;
 // 注意 .NET Framework 的 Icon.ToBitmap() 对 PNG 条目（不分大小）会返回错色，不能当像素基准；
 // 逐帧真值以 Pillow 解码或 Win32 LoadImage 为准。
 // 自己写 PNG 是因为 Bitmap.Save 对每行都用 filter 0（不过滤），照片渐变压不动；
-// 这里逐行在 0–4 五种滤波器里挑绝对值和最小的一种，再由自写的 level-9 deflate 压缩
-// （哈希链 LZ77 + 长度受限 Huffman，等同 zlib 第 9 档；Framework 的 DeflateStream 只到第 6 档）。
+// 这里逐行在 0–4 五种滤波器里挑绝对值和最小的一种，再由 Zopfli9.cs 的纯 C# Zopfli 移植压缩
+// （15 轮最优解析迭代，输出原始 deflate；需要参考编码器对照时仍保留 Deflate9.cs）。
 // 压缩前先把 alpha=0 像素的 RGB 归零：这些像素肉眼不可见，但圆角外沿残留的原图颜色
 // 会让行滤波多算一批字节，归零后显示结果逐像素不变，图标再省约 1.3 KB。
 internal static class MakeIcon
@@ -736,7 +736,7 @@ internal static class MakeIcon
     /// 把 32 位位图写成 8 位 RGBA 的 PNG（color type 6）。
     /// 不用 Bitmap.Save：它对每行都写 filter 0，渐变/抗锯齿边几乎压不动。
     /// 这里逐行试 0–4 五种滤波器，取「有符号绝对值和」最小的那个，
-    /// 再用自写的 level-9 deflate 压出原始 deflate 流，手工包 zlib 头和 Adler-32。
+    /// 再用 Zopfli9 压出原始 deflate 流，手工包 zlib 头和 Adler-32。
     /// </summary>
     private static byte[] ToPng(Bitmap bmp)
     {
