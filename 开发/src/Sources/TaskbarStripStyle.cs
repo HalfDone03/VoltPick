@@ -87,10 +87,72 @@ namespace DeviceBattery
                 return false;
             }
             glyph = GlyphBolt;
-            color = device.HasValue && device.PercentOrZero >= 100
-                ? Theme.TaskbarFull(light)
-                : Theme.TaskbarCharging(light);
+            color = BoltColor(light, device != null && device.HasValue &&
+                device.PercentOrZero >= 100, false);
             return true;
+        }
+
+        /// <summary>挂件与托盘共用的淡化前景色：只按系统任务栏明暗取，不随应用主题变。</summary>
+        internal static Color DimForeground(bool light)
+        {
+            return light ? Color.FromArgb(120, 120, 120) : Color.FromArgb(185, 185, 185);
+        }
+
+        /// <summary>
+        /// 挂件与托盘共用的数字色：自动配色时黑/白 + 低电红（低电优先于淡化），
+        /// 关闭自动配色时统一用显式固定色。这是同一个读数不会在左/右变色、也不会随应用主题变色的唯一依据。
+        /// </summary>
+        internal static Color DigitColor(bool light, bool low, bool dim, bool autoColor, int customArgb)
+        {
+            if (!autoColor)
+            {
+                return Color.FromArgb(255, Color.FromArgb(customArgb));
+            }
+            if (low)
+            {
+                return Theme.TaskbarLow(light);
+            }
+            return dim ? DimForeground(light) : Theme.TaskbarForeground(light);
+        }
+
+        /// <summary>挂件与托盘共用的设备字形色（品牌色由挂件另行叠加）。</summary>
+        internal static Color GlyphColor(bool light, bool dim, bool autoColor, int customArgb)
+        {
+            if (!autoColor)
+            {
+                return Color.FromArgb(255, Color.FromArgb(customArgb));
+            }
+            return dim ? DimForeground(light) : Theme.TaskbarForeground(light);
+        }
+
+        /// <summary>挂件与托盘共用的闪电色：充满蓝、充电中绿、淡化时压灰。</summary>
+        internal static Color BoltColor(bool light, bool full, bool dim)
+        {
+            if (dim)
+            {
+                return DimForeground(light);
+            }
+            return full ? Theme.TaskbarFull(light) : Theme.TaskbarCharging(light);
+        }
+
+        /// <summary>按设备状态取统一数字色（供托盘图标与预览直接调用）。</summary>
+        internal static Color DigitColor(DeviceState device, bool light)
+        {
+            if (device == null || !device.HasValue)
+            {
+                return GlyphColor(light, true, AppSettings.Current.AutoColor,
+                    AppSettings.Current.CustomColorArgb);
+            }
+            return DigitColor(light, IsLow(device), IsDim(device),
+                AppSettings.Current.AutoColor, AppSettings.Current.CustomColorArgb);
+        }
+
+        /// <summary>设备是否休眠/过期/离线/异常（挂件与托盘统一淡化）。</summary>
+        internal static bool IsDim(DeviceState device)
+        {
+            return device == null || !device.HasValue ||
+                   device.Status == DeviceStatus.Sleeping || device.Status == DeviceStatus.Stale ||
+                   device.Status == DeviceStatus.Offline || device.Status == DeviceStatus.Error;
         }
 
         /// <summary>把一台设备变成 2~3 段 Piece（字形 + 数字 + 可选闪电）。</summary>
@@ -99,13 +161,16 @@ namespace DeviceBattery
         {
             bool asleep = IsAsleep(device);
             int alpha = asleep ? 120 : 255;
-            Color foreground = Theme.TaskbarForeground(light);
             bool low = IsLow(device);
+            Color glyph = GlyphColor(light, asleep,
+                AppSettings.Current.AutoColor, AppSettings.Current.CustomColorArgb);
+            Color digit = DigitColor(light, low, asleep,
+                AppSettings.Current.AutoColor, AppSettings.Current.CustomColorArgb);
 
             pieces.Add(new TaskbarPiece
             {
                 Text = GlyphFor(device == null ? DeviceCategory.Unknown : device.Category),
-                Color = foreground,
+                Color = glyph,
                 Alpha = alpha,
                 DeviceIndex = index,
                 GapAfter = GapGlyphToNumber
@@ -117,7 +182,7 @@ namespace DeviceBattery
             pieces.Add(new TaskbarPiece
             {
                 Text = text,
-                Color = low ? Theme.TaskbarLow(light) : foreground,
+                Color = digit,
                 Alpha = alpha,
                 DeviceIndex = index,
                 GapAfter = 0
@@ -140,35 +205,13 @@ namespace DeviceBattery
         }
 
         /// <summary>
-        /// 托盘数字图标用的状态色：低电红、充电绿、充满蓝、休眠/过期变淡。
-        /// 用户在设置里关掉「按电量自动配色」并选了固定色时，原样用固定色——
-        /// 显式设置优先于状态语义，不能偷偷改回去。
+        /// 托盘数字图标颜色：与任务栏挂件走同一套状态语义（跟随系统任务栏明暗的黑白字 +
+        /// 低电红 + 淡化），不再按电量分级取色，也不随应用浅/深色主题变化。
+        /// 关掉「按电量自动配色」时显式固定色优先。
         /// </summary>
         internal static Color TrayIconColor(DeviceState device)
         {
-            if (device == null || !device.HasValue)
-            {
-                return Theme.Faint;
-            }
-            if (!AppSettings.Current.AutoColor)
-            {
-                return Color.FromArgb(AppSettings.Current.CustomColorArgb);
-            }
-            if (device.Status == DeviceStatus.Sleeping || device.Status == DeviceStatus.Stale ||
-                device.Status == DeviceStatus.Offline || device.Status == DeviceStatus.Error)
-            {
-                return Theme.Faint;
-            }
-            if (device.Status == DeviceStatus.Charging)
-            {
-                return device.PercentOrZero >= 100 ? Theme.TaskbarFull(Theme.IsSystemTaskbarDark())
-                    : Theme.TaskbarCharging(Theme.IsSystemTaskbarDark());
-            }
-            if (IsLow(device))
-            {
-                return Theme.TaskbarLow(Theme.IsSystemTaskbarDark());
-            }
-            return Theme.LevelColor(device.PercentOrZero);
+            return DigitColor(device, !Theme.IsSystemTaskbarDark());
         }
 
         /// <summary>无设备时也给一个淡色电池字形，保证任务栏条有可点的目标。</summary>

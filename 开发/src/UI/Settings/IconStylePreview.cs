@@ -95,12 +95,11 @@ namespace DeviceBattery
             return Theme.TaskbarPlate(light);
         }
 
-        /// <summary>预览数字颜色：与 TaskbarStripStyle.TrayIconColor 对 88% 电量的取色一致。</summary>
+        /// <summary>预览数字颜色：与挂件/托盘共用同一套取色；充电态由闪电表达，数字色不变。</summary>
         internal static Color PreviewColor(bool light, bool charging)
         {
-            return charging && AppSettings.Current.AutoColor
-                ? Theme.TaskbarCharging(light)
-                : Theme.AccentColor(88);
+            return TaskbarStripStyle.DigitColor(light, false, false,
+                AppSettings.Current.AutoColor, AppSettings.Current.CustomColorArgb);
         }
 
         private void DropIcons()

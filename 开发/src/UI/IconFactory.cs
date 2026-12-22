@@ -208,12 +208,13 @@ namespace DeviceBattery
 
                     if (digitPercent > 0 && !string.IsNullOrEmpty(text))
                     {
-                        DrawWideDigits(graphics, size, 0, digitWidth, text, color, dim, charging);
+                        DrawWideDigits(graphics, size, 0, digitWidth, text, color, dim, charging,
+                            IsFullPercent(text));
                     }
                     else if (charging)
                     {
                         DrawDeviceBolt(graphics, size, 0, digitWidth,
-                            Math.Max(6, (int)Math.Round(size * 0.34f)), dim);
+                            Math.Max(6, (int)Math.Round(size * 0.34f)), dim, IsFullPercent(text));
                     }
                 }
                 return FromBitmap(direct);
@@ -222,7 +223,7 @@ namespace DeviceBattery
 
         /// <summary>大图标左侧的数字区：窄体粗字垂直居中，装不下时逐档降字号；充电闪电画在数字区上方。</summary>
         private static void DrawWideDigits(Graphics graphics, int size, int left, int width, string text,
-            Color color, bool dim, bool charging)
+            Color color, bool dim, bool charging, bool full)
         {
             float avail = width;
             int boltBand = 0;
@@ -262,7 +263,7 @@ namespace DeviceBattery
 
             if (charging)
             {
-                DrawDeviceBolt(graphics, size, left, width, boltBand, dim);
+                DrawDeviceBolt(graphics, size, left, width, boltBand, dim, full);
             }
         }
 
@@ -372,20 +373,28 @@ namespace DeviceBattery
                 : new Rectangle(minX, minY, maxX - minX + 1, maxY - minY + 1);
         }
 
-        /// <summary>充电闪电颜色：深色任务栏用亮青蓝，浅色任务栏用高对比深青蓝，避免浅底发虚。</summary>
+        /// <summary>充电闪电颜色：与任务栏挂件共用一套配色，充满蓝、充电中绿。</summary>
         internal static Color ChargingBoltColor()
         {
-            return ChargingBoltColor(Theme.IsSystemTaskbarDark());
+            return ChargingBoltColor(Theme.IsSystemTaskbarDark(), false);
         }
 
-        /// <summary>按任务栏明暗选闪电色，供预览与测试直接比较两套配色。</summary>
+        /// <summary>按任务栏明暗选闪电色；dark=true 表示深色任务栏。</summary>
         internal static Color ChargingBoltColor(bool dark)
         {
-            // 固定取任务栏专用色，不随应用浅/深色主题改动 Theme.Charging：
-            // 应用浅色主题会把 Theme.Charging 压暗到 (2,132,199)，在深色任务栏上只有 3.98:1。
-            return dark
-                ? Color.FromArgb(56, 189, 248)
-                : Color.FromArgb(0, 95, 180);
+            return ChargingBoltColor(dark, false);
+        }
+
+        /// <summary>按任务栏明暗与是否充满取闪电色，与 TaskbarStripStyle.BoltColor 同源。</summary>
+        internal static Color ChargingBoltColor(bool dark, bool full)
+        {
+            return TaskbarStripStyle.BoltColor(!dark, full, false);
+        }
+
+        private static bool IsFullPercent(string text)
+        {
+            int percent;
+            return int.TryParse(text, out percent) && percent >= 100;
         }
 
         /// <summary>读取已绘制画布的 alpha 通道，供角标寻找透明留白。</summary>
@@ -613,13 +622,15 @@ namespace DeviceBattery
                         }
                         if (bolt != null)
                         {
-                            // 充电闪电按任务栏明暗取高对比色；排在数字之后、图形之前。
-                            DrawMask(g, bolt, x, rowY + (rowHeight - bolt.Height) / 2, ChargingBoltColor());
+                            // 充电闪电与任务栏挂件同色；排在数字之后、图形之前。
+                            DrawMask(g, bolt, x, rowY + (rowHeight - bolt.Height) / 2,
+                                ChargingBoltColor(Theme.IsSystemTaskbarDark(), IsFullPercent(text)));
                             x += bolt.Width + (icon != null ? gap : 0);
                         }
                         if (useBadge)
                         {
-                            Color boltColor = ChargingBoltColor();
+                            Color boltColor = ChargingBoltColor(Theme.IsSystemTaskbarDark(),
+                                IsFullPercent(text));
                             int badgeW = chargeBadge == null ? Math.Max(4, (int)Math.Round(5f * scale))
                                 : chargeBadge.Width;
                             int badgeH = chargeBadge == null ? Math.Max(5, (int)Math.Round(7f * scale))
@@ -776,9 +787,10 @@ namespace DeviceBattery
         }
 
         /// <summary>充电标记：画在数字区顶部预留带内（电量数字在左、设备图形在右），不压住数字和图形。</summary>
-        private static void DrawDeviceBolt(Graphics graphics, int size, int left, int width, int band, bool dim)
+        private static void DrawDeviceBolt(Graphics graphics, int size, int left, int width, int band,
+            bool dim, bool full)
         {
-            Color boltColor = ChargingBoltColor();
+            Color boltColor = ChargingBoltColor(Theme.IsSystemTaskbarDark(), full);
             if (IconGlyphFamily() == null)
             {
                 int vw = Math.Max(4, (int)Math.Round(band * 0.65f));

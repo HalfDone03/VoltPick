@@ -66,7 +66,9 @@ internal static class TestHarness
     //         宽版闪电与数字分区不重叠、无图标字体矢量兜底、重复渲染确定性与占位符充电态）= 676。
     //   + 8（损坏历史 null 采样清除后可读/可继续记录、设置页图标预览按系统任务栏明暗取真实托盘
     //         充电色与槽位色且数字/闪电对比均 ≥4.5:1、带类别角标数字图标保留独立角标）= 684。
-    private const int ExpectedChecks = 684;
+    //   + 7（挂件与托盘统一为跟随任务栏明暗的前景色 + 低电红 + 充电/充满闪电色，应用浅/深色主题
+    //         切换不变色；低电挂件与托盘同色、充电闪电挂件与托盘同色）= 691。
+    private const int ExpectedChecks = 691;
 
     private static int _passed;
     private static int _failed;
@@ -90,6 +92,16 @@ internal static class TestHarness
         double la = Theme.RelativeLuminance(a);
         double lb = Theme.RelativeLuminance(b);
         return (Math.Max(la, lb) + 0.05) / (Math.Min(la, lb) + 0.05);
+    }
+
+    /// <summary>按与闪电色/数字色的距离区分像素归属，避免闪电改成绿色后与绿色数字混淆。</summary>
+    private static bool CloserTo(Color pixel, Color target, Color other)
+    {
+        int a = Math.Abs(pixel.R - target.R) + Math.Abs(pixel.G - target.G) +
+            Math.Abs(pixel.B - target.B);
+        int b = Math.Abs(pixel.R - other.R) + Math.Abs(pixel.G - other.G) +
+            Math.Abs(pixel.B - other.B);
+        return a < b;
     }
 
     /// <summary>
@@ -499,12 +511,12 @@ internal static class TestHarness
                 string.Format("{0} -> {1}", previewBase, previewScaled));
         }
 
-        // 预览必须和真实托盘共用明暗配色，否则浅色任务栏下深蓝闪电在深色槽位上几乎看不见。
+        // 预览、挂件、托盘共用一套明暗配色：浅黑深白 + 低电红，充电由同色绿/蓝闪电表达。
         Check("浅色任务栏预览充电数字取真实托盘色",
-            IconStylePreview.PreviewColor(true, true).ToArgb() == Theme.TaskbarCharging(true).ToArgb(),
+            IconStylePreview.PreviewColor(true, true).ToArgb() == Theme.TaskbarForeground(true).ToArgb(),
             IconStylePreview.PreviewColor(true, true).ToString());
         Check("深色任务栏预览充电数字取真实托盘色",
-            IconStylePreview.PreviewColor(false, true).ToArgb() == Theme.TaskbarCharging(false).ToArgb(),
+            IconStylePreview.PreviewColor(false, true).ToArgb() == Theme.TaskbarForeground(false).ToArgb(),
             IconStylePreview.PreviewColor(false, true).ToString());
         double previewLightContrast = Math.Min(
             ContrastRatio(IconStylePreview.PreviewStrip(true), IconStylePreview.PreviewColor(true, true)),
@@ -2258,6 +2270,8 @@ internal static class TestHarness
         bool badgeClear = true;
         bool badgeColored = true;
         string compactChargeDetail = "";
+        Color chargingBoltInk = IconFactory.ChargingBoltColor();
+        Color fullBoltInk = IconFactory.ChargingBoltColor(Theme.IsSystemTaskbarDark(), true);
         int[] compactChargeSizes = new int[] { 16, 20, 23 };
         string[] compactChargeTexts = new string[] { "85", "100" };
         for (int si = 0; si < compactChargeSizes.Length; si++)
@@ -2279,25 +2293,27 @@ internal static class TestHarness
                 using (Bitmap a = plain.ToBitmap())
                 using (Bitmap b = charge.ToBitmap())
                 {
-                    int cyan = 0;
+                    int bolts = 0;
+                    Color boltInk = string.Equals(label, "100", StringComparison.Ordinal)
+                        ? fullBoltInk : chargingBoltInk;
                     for (int y = 0; y < px; y++)
                     {
                         for (int x = 0; x < px; x++)
                         {
                             Color p0 = a.GetPixel(x, y);
                             Color p1 = b.GetPixel(x, y);
-                            if (p1.A > 0 && p1.B > p1.G + 5 && p1.G > p1.R + 8) cyan++;
+                            if (p1.A > 0 && CloserTo(p1, boltInk, Theme.Green)) bolts++;
                         }
                     }
                     if (IconFactory.LastBadgeOverlap > 0) badgeClear = false;
-                    if (cyan == 0) badgeColored = false;
+                    if (bolts == 0) badgeColored = false;
                 }
             }
         }
         Check("16/20/23px 充电态与普通态可区分", compactChargeDiff, compactChargeDetail);
         Check("紧凑充电角标不盖数字图形", badgeClear,
             badgeClear ? "clear" : "overlap=" + IconFactory.LastBadgeOverlap);
-        Check("紧凑充电角标使用充电色", badgeColored, badgeColored ? "cyan" : "missing");
+        Check("紧凑充电角标使用充电色", badgeColored, badgeColored ? "bolt" : "missing");
         // 低电时颜色由托盘调用方决定：固定色、充电绿不应被紧凑绘制器硬写成红色。
         using (Icon chargingLow = IconFactory.BuildDevice(16, "15", Theme.TaskbarCharging(false),
             false, 80, true, "soft", "auto", DeviceCategory.Mouse))
@@ -2368,7 +2384,9 @@ internal static class TestHarness
         // 充电闪电按任务栏明暗选色：浅色任务栏上不能是低对比的浅青蓝。
         bool darkTaskbar = Theme.IsSystemTaskbarDark();
         Color badgeBoltColor = IconFactory.ChargingBoltColor();
-        Color expectedBolt = darkTaskbar ? Color.FromArgb(56, 189, 248) : Color.FromArgb(0, 95, 180);
+        Color expectedBolt = darkTaskbar
+            ? Theme.TaskbarCharging(false)
+            : Theme.TaskbarCharging(true);
         Color plateColor = Theme.TaskbarPlate(!darkTaskbar);
         Func<int, double> channel = delegate(int c)
         {
@@ -2398,7 +2416,9 @@ internal static class TestHarness
             for (int ti = 0; ti < allCompactTexts.Length; ti++)
             {
                 int diff = 0;
-                int cyan = 0;
+                int bolts = 0;
+                Color boltInk = string.Equals(allCompactTexts[ti], "100", StringComparison.Ordinal)
+                    ? fullBoltInk : chargingBoltInk;
                 using (Icon plain = IconFactory.BuildDevice(px, allCompactTexts[ti], Theme.Green,
                     false, 80, false, "soft", "auto", DeviceCategory.Mouse))
                 using (Icon charge = IconFactory.BuildDevice(px, allCompactTexts[ti], Theme.Green,
@@ -2413,24 +2433,24 @@ internal static class TestHarness
                             Color p = a.GetPixel(x, y);
                             Color q = b.GetPixel(x, y);
                             if (p.ToArgb() != q.ToArgb()) diff++;
-                            bool isBolt = q.A > 24 && q.B > q.G + 5 && q.G > q.R + 8;
+                            bool isBolt = q.A > 24 && CloserTo(q, boltInk, Theme.Green);
                             if (isBolt)
                             {
-                                cyan++;
+                                bolts++;
                                 if (y >= band) wideViolation++;
                             }
                             if (x < digitWidth - 2 && y < band && q.A > 60 &&
-                                q.G > q.R + 40 && q.G > q.B + 40) wideViolation++;
+                                CloserTo(q, Theme.Green, boltInk)) wideViolation++;
                         }
                     }
                 }
                 if (diff < minWideDiff) minWideDiff = diff;
-                if (cyan < minWideCyan) minWideCyan = cyan;
+                if (bolts < minWideCyan) minWideCyan = bolts;
             }
         }
         Check("宽版充电闪电与数字分区不重叠", wideViolation == 0, wideViolation.ToString());
         Check("宽版充电态可区分且使用充电色", minWideDiff >= 20 && minWideCyan >= 10,
-            "diff=" + minWideDiff + " cyan=" + minWideCyan);
+            "diff=" + minWideDiff + " bolts=" + minWideCyan);
 
         // 系统没有图标字体时，矢量闪电兜底必须让充电态仍可辨识且零重叠。
         int noFontBad = 0;
@@ -2445,7 +2465,9 @@ internal static class TestHarness
                 {
                     int px = noFontSizes[si];
                     int diff = 0;
-                    int cyan = 0;
+                    int bolts = 0;
+                    Color boltInk = string.Equals(noFontTexts[ti], "100", StringComparison.Ordinal)
+                        ? fullBoltInk : chargingBoltInk;
                     using (Icon plain = IconFactory.BuildDevice(px, noFontTexts[ti], Theme.Green,
                         false, 80, false, "soft", "auto", DeviceCategory.Mouse))
                     using (Icon charge = IconFactory.BuildDevice(px, noFontTexts[ti], Theme.Green,
@@ -2460,11 +2482,11 @@ internal static class TestHarness
                                 Color p = a.GetPixel(x, y);
                                 Color q = b.GetPixel(x, y);
                                 if (p.ToArgb() != q.ToArgb()) diff++;
-                                if (q.A > 24 && q.B > q.G + 5 && q.G > q.R + 8) cyan++;
+                                if (q.A > 24 && CloserTo(q, boltInk, Theme.Green)) bolts++;
                             }
                         }
                     }
-                    if (diff < 20 || cyan == 0 ||
+                    if (diff < 20 || bolts == 0 ||
                         (px < 24 && IconFactory.LastBadgeOverlap > 0)) noFontBad++;
                 }
             }
@@ -2540,9 +2562,11 @@ internal static class TestHarness
             AppSettings.NormalizeIconLayout("device") == "device",
             AppSettings.NormalizeIconLayout(null) + "/" + AppSettings.NormalizeIconLayout("device"));
 
-        // 托盘图标状态色：显式固定色优先，自动配色才按低电/充电/满电分级。
+        // 托盘与挂件共用「跟随任务栏明暗」的状态色，不再随应用浅/深色主题变色。
         bool savedAutoColor = AppSettings.Current.AutoColor;
         int savedCustom = AppSettings.Current.CustomColorArgb;
+        string savedTheme = AppSettings.Current.ThemeMode;
+        bool lightTaskbar = !Theme.IsSystemTaskbarDark();
         try
         {
             DeviceState tray = Device(9, 0, 0, false);
@@ -2553,24 +2577,48 @@ internal static class TestHarness
                 TaskbarStripStyle.TrayIconColor(tray).ToArgb() == unchecked((int)0xFF112233), "fixed");
             AppSettings.Current.AutoColor = true;
             Check("自动配色低电为红",
-                TaskbarStripStyle.TrayIconColor(tray).ToArgb() == Theme.TaskbarLow(Theme.IsSystemTaskbarDark()).ToArgb(), "low");
+                TaskbarStripStyle.TrayIconColor(tray).ToArgb() == Theme.TaskbarLow(lightTaskbar).ToArgb(), "low");
+            tray = Device(45, 0, 0, false);
+            tray.Id = "tray:normal";
+            Check("普通读数托盘与挂件同色",
+                TaskbarStripStyle.TrayIconColor(tray).ToArgb() ==
+                TaskbarStripStyle.DigitColor(lightTaskbar, false, false, true, 0).ToArgb(), "45");
+            Check("普通读数浅色任务栏为黑字",
+                TaskbarStripStyle.DigitColor(tray, true).ToArgb() == Theme.TaskbarForeground(true).ToArgb(), "light");
+            Check("普通读数深色任务栏为白字",
+                TaskbarStripStyle.DigitColor(tray, false).ToArgb() == Theme.TaskbarForeground(false).ToArgb(), "dark");
+            Theme.Apply("light");
+            int afterLightTheme = TaskbarStripStyle.DigitColor(tray, lightTaskbar).ToArgb();
+            Theme.Apply("dark");
+            int afterDarkTheme = TaskbarStripStyle.DigitColor(tray, lightTaskbar).ToArgb();
+            Check("切换应用浅/深色主题后任务栏数字不变色",
+                afterLightTheme == afterDarkTheme &&
+                afterLightTheme == TaskbarStripStyle.TrayIconColor(tray).ToArgb(),
+                afterLightTheme + "/" + afterDarkTheme);
             tray = Device(80, 0, 0, true);
             tray.Status = DeviceStatus.Charging;
-            Check("自动配色充电为绿",
-                TaskbarStripStyle.TrayIconColor(tray).ToArgb() == Theme.TaskbarCharging(Theme.IsSystemTaskbarDark()).ToArgb(), "charge");
+            Check("充电中数字与挂件同色",
+                TaskbarStripStyle.TrayIconColor(tray).ToArgb() ==
+                Theme.TaskbarForeground(lightTaskbar).ToArgb(), "charge");
+            Check("充电闪电与挂件同为充电绿",
+                IconFactory.ChargingBoltColor(!lightTaskbar).ToArgb() ==
+                Theme.TaskbarCharging(lightTaskbar).ToArgb(), "bolt-green");
             tray = Device(100, 0, 0, true);
             tray.Status = DeviceStatus.Charging;
-            Check("自动配色满电为蓝",
-                TaskbarStripStyle.TrayIconColor(tray).ToArgb() == Theme.TaskbarFull(Theme.IsSystemTaskbarDark()).ToArgb(), "full");
+            Check("充满闪电与挂件同为充满蓝",
+                IconFactory.ChargingBoltColor(!lightTaskbar, true).ToArgb() ==
+                Theme.TaskbarFull(lightTaskbar).ToArgb(), "bolt-blue");
             tray = Device(60, 0, 0, false);
             tray.Status = DeviceStatus.Sleeping;
             Check("自动配色休眠变淡",
-                TaskbarStripStyle.TrayIconColor(tray).ToArgb() == Theme.Faint.ToArgb(), "sleep");
+                TaskbarStripStyle.TrayIconColor(tray).ToArgb() ==
+                TaskbarStripStyle.DimForeground(lightTaskbar).ToArgb(), "sleep");
         }
         finally
         {
             AppSettings.Current.AutoColor = savedAutoColor;
             AppSettings.Current.CustomColorArgb = savedCustom;
+            Theme.Apply(savedTheme);
         }
     }
 
@@ -2691,6 +2739,11 @@ internal static class TestHarness
             Check("单设备只画当前一台", one.Boxes.Count == 1, one.Boxes.Count.ToString());
             Check("低电颜色", one.Boxes[0].TextColor == Theme.TaskbarLow(false),
                 one.Boxes[0].TextColor.ToString());
+            Check("低电挂件与托盘同为低电红",
+                one.Boxes[0].TextColor.ToArgb() ==
+                TaskbarStripStyle.DigitColor(false, true, false, AppSettings.Current.AutoColor,
+                    AppSettings.Current.CustomColorArgb).ToArgb(),
+                one.Boxes[0].TextColor.ToString());
             Check("图标模式显示图标", one.Boxes[0].Glyph != null && one.Boxes[0].IconRect.Width > 0,
                 one.Boxes[0].IconRect.Width.ToString());
             Check("百分比紧贴图标", one.Boxes[0].TextRect.Left - one.Boxes[0].IconRect.Right <= 6,
@@ -2709,6 +2762,9 @@ internal static class TestHarness
             Check("多设备并排", all.Boxes.Count == 2 && all.Width > one.Width,
                 all.Width + "/" + one.Width);
             Check("充电设备带闪电", !string.IsNullOrEmpty(all.Boxes[1].Bolt), "bolt");
+            Check("充电闪电挂件与托盘同色",
+                all.Boxes[1].BoltColor.ToArgb() == IconFactory.ChargingBoltColor(true).ToArgb(),
+                all.Boxes[1].BoltColor.ToString());
             Check("高 DPI 高度放大", TaskbarReferenceRenderer.HeightFor(1.5f) > TaskbarReferenceRenderer.HeightFor(1f),
                 TaskbarReferenceRenderer.HeightFor(1f) + "/" + TaskbarReferenceRenderer.HeightFor(1.5f));
             // 显示样式只有 trayIconLayout 一个入口，托盘和任务栏共用。

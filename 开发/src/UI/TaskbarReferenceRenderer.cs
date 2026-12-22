@@ -216,36 +216,23 @@ namespace DeviceBattery
             box.Text = string.IsNullOrEmpty(item.PercentText) ? string.Empty : item.PercentText;
             box.Bolt = item.Charging && !item.Placeholder ? "\uE945" : null;
 
-            // 颜色统一走 Theme.Taskbar*，不要在渲染器里另写一套字面量：
-            // 之前这里把充电色硬编码成蓝色，而主题里"充电中"是绿色、"已充满"才是蓝色，
-            // 结果绿闪电永远不出现。
-            Color foreground = Theme.TaskbarForeground(light);
+            // 颜色和托盘图标共用 TaskbarStripStyle 的纯函数：
+            // 同一个读数在左侧挂件与右侧托盘之间切换时绝不能跳色，也不随应用主题变。
+            bool autoColor = AppSettings.Current.AutoColor;
+            int customArgb = AppSettings.Current.CustomColorArgb;
             Color low = Theme.TaskbarLow(light);
-            Color dim = light ? Color.FromArgb(120, 120, 120) : Color.FromArgb(185, 185, 185);
             Color brand = TaskbarBrand.ColorFor(item.Accent, light);
+            bool boltOn = item.Charging && !item.Placeholder;
+            bool full = item.HasValue && item.Percent >= 100;
 
-            // 充电标记：充满用蓝色、充电中用绿色；其它状态没有标记。
-            Color boltColor = foreground;
-            if (item.Charging && !item.Placeholder)
-            {
-                boltColor = item.HasValue && item.Percent >= 100
-                    ? Theme.TaskbarFull(light)
-                    : Theme.TaskbarCharging(light);
-            }
-
-            box.GlyphColor = brandColors && item.Accent != TaskbarAccent.None ? brand : foreground;
-            box.TextColor = item.Low ? low : foreground;
-            box.BoltColor = boltColor;
-            if (item.Dim)
-            {
-                // 变淡只压图标和闪电；低电红色要留住，否则"休眠 + 低电"看不出告警。
-                box.GlyphColor = dim;
-                box.BoltColor = dim;
-                if (!item.Low)
-                {
-                    box.TextColor = dim;
-                }
-            }
+            box.GlyphColor = brandColors && item.Accent != TaskbarAccent.None
+                ? (item.Dim && autoColor ? TaskbarStripStyle.DimForeground(light) : brand)
+                : TaskbarStripStyle.GlyphColor(light, item.Dim, autoColor, customArgb);
+            box.TextColor = TaskbarStripStyle.DigitColor(light, item.Low, item.Dim,
+                autoColor, customArgb);
+            box.BoltColor = boltOn
+                ? TaskbarStripStyle.BoltColor(light, full, item.Dim && autoColor)
+                : TaskbarStripStyle.GlyphColor(light, item.Dim, autoColor, customArgb);
 
             int x = left;
             box.IconRect = new Rectangle(x, 0, iconCell, height);
@@ -260,7 +247,9 @@ namespace DeviceBattery
             if (brandColors && item.Accent != TaskbarAccent.None && item.HasValue && !item.Placeholder)
             {
                 box.ShowBar = true;
-                box.BarColor = item.Charging ? boltColor : (item.Low ? low : brand);
+                box.BarColor = boltOn
+                    ? TaskbarStripStyle.BoltColor(light, full, false)
+                    : (item.Low ? low : brand);
                 box.BarTrack = light ? Color.FromArgb(196, 196, 196) : Color.FromArgb(88, 88, 88);
                 int barHeight = Math.Max(2, Px(2, scale));
                 box.BarRect = new Rectangle(box.TextRect.Left, height - barHeight, textCell, barHeight);
