@@ -9,7 +9,7 @@ using System.IO;
 // 用法（不参与 build.ps1 / test.ps1，改了图标才手动跑一次）：
 //   %WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe /nologo /target:exe ^
 //       /codepage:65001 /warn:4 /warnaserror+ /out:开发\tests\MakeIcon.exe ^
-//       /r:System.dll /r:System.Drawing.dll 开发\tools\MakeIcon.cs 开发\tools\Deflate9.cs
+//       /r:System.dll /r:System.Drawing.dll 开发\tools\MakeIcon.cs 开发\tools\Zopfli9.cs
 //   开发\tests\MakeIcon.exe 开发\assets\icon-source.jpg 开发\assets\app.ico [--dump <目录>]
 //
 // 采样链路（缩略图不糊、不出摩尔纹的关键）：
@@ -821,7 +821,7 @@ internal static class MakeIcon
         {
             output.WriteByte(0x78);
             output.WriteByte(0xDA);
-            byte[] deflate = Deflate9.Compress(rows);
+            byte[] deflate = Zopfli9.Compress(rows);
             output.Write(deflate, 0, deflate.Length);
             byte[] adler = BitConverter.GetBytes(Adler32(rows));
             output.WriteByte(adler[3]);

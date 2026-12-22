@@ -146,9 +146,8 @@ namespace DeviceBattery
         }
 
         /// <summary>
-        /// 托盘主图标：左边画设备图形（鼠标/键盘/耳机/手柄），右边表示电量。
-        /// 16px 槽位里数字本身就占满 15~16px，再塞图形必然糊成一团；所以按尺寸分两套：
-        /// 16px 用「图形 + 右侧竖直电量条」，24px 以上用「图形 + 数字」。
+        /// 托盘主图标：左边画电量数字，右边画设备图形（鼠标/键盘/耳机/手柄）。
+        /// 16–48px 用遮罩拼接的紧凑版，24px 以上用宽版；两套都是数字左、图形右。
         /// </summary>
         public static Icon BuildDevice(int size, string text, Color color, bool dim,
             int digitPercent, bool charging, string style, string font, DeviceCategory category)
@@ -182,8 +181,8 @@ namespace DeviceBattery
         }
 
         /// <summary>
-        /// 大图标（面板/预览/高 DPI）：左边设备图形占 58% 宽，右边数字占 42%。
-        /// Impact 是最窄的常用正体，24px 下两位数字只要 10px，能稳稳塞进右区。
+        /// 大图标（面板/预览/高 DPI）：左边数字占 42% 宽，右边设备图形占 58%。
+        /// 数字用窄体正体，24px 下两位数字只要 10px，稳稳落在左区；图形靠右不压数字。
         /// </summary>
         private static Icon BuildDeviceWide(int size, string text, Color color, bool dim, int digitPercent,
             bool charging, string style, string font, DeviceCategory category, int percent)
@@ -197,18 +196,19 @@ namespace DeviceBattery
                     graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                     graphics.Clear(Color.Transparent);
 
-                    int glyphWidth = (int)Math.Round(size * 0.58f);
-                    if (glyphWidth < 1)
+                    int digitWidth = (int)Math.Round(size * 0.42f);
+                    if (digitWidth < 1)
                     {
-                        glyphWidth = 1;
+                        digitWidth = 1;
                     }
+                    int glyphWidth = size - digitWidth;
                     DrawDeviceGlyph(graphics, category,
-                        new RectangleF(0f, 0f, glyphWidth, size),
+                        new RectangleF(digitWidth, 0f, glyphWidth, size),
                         Math.Max(8, (int)Math.Round(size * 0.72f)), color, dim);
 
                     if (digitPercent > 0 && !string.IsNullOrEmpty(text))
                     {
-                        DrawWideDigits(graphics, size, glyphWidth, text, color, dim, charging);
+                        DrawWideDigits(graphics, size, 0, digitWidth, text, color, dim, charging);
                     }
                     else if (charging)
                     {
@@ -219,16 +219,15 @@ namespace DeviceBattery
             }
         }
 
-        /// <summary>大图标右侧的数字：Impact 窄体，垂直居中，装不下时逐档降字号。</summary>
-        private static void DrawWideDigits(Graphics graphics, int size, int left, string text,
+        /// <summary>大图标左侧的数字区：窄体粗字垂直居中，装不下时逐档降字号；充电闪电画在数字区上方。</summary>
+        private static void DrawWideDigits(Graphics graphics, int size, int left, int width, string text,
             Color color, bool dim, bool charging)
         {
-            float width = size - left;
-            float right = width;
+            float avail = width;
             if (charging)
             {
-                // 充电时给闪电留出右上角，数字可用高度不变、宽度略收。
-                right = width * 0.86f;
+                // 充电时给闪电留出上方一点空间，数字宽度略收，高度不变。
+                avail = width * 0.86f;
             }
 
             // 和紧凑版用同一套窄体回落链，避免大图标与小图标的数字风格割裂。
@@ -247,12 +246,12 @@ namespace DeviceBattery
                     using (Font probe = new Font(family, px, weight, GraphicsUnit.Pixel))
                     {
                         SizeF measured = graphics.MeasureString(text, probe, int.MaxValue, format);
-                        if (measured.Width > right)
+                        if (measured.Width > avail)
                         {
                             continue;
                         }
                         graphics.DrawString(text, probe, brush,
-                            new RectangleF(left, 0f, right, size), format);
+                            new RectangleF(left, 0f, avail, size), format);
                         break;
                     }
                 }
@@ -370,10 +369,9 @@ namespace DeviceBattery
         }
 
         /// <summary>
-        /// 托盘紧凑图标：设备图形 + 电量数字并排。
-        /// 参数取自参考项目（图标 16px / 数字 13px / 间距 5px），按 16px 槽位等比缩：
-        /// 图标 10px、间距 2px、数字 11px。数字用正常字体（Segoe UI 半粗），
-        /// 不用窄体压缩——那样笔画会细到和图标不匹配。
+        /// 托盘紧凑图标：电量数字在左、设备图形在右，两者并排。
+        /// 数字在左（和用户要求一致），图形在右；充电时闪电跟在数字后、图形前，
+        /// 放不下时按「数字+图形+闪电 → 数字+图形 → 图形 → 数字」降级，不裁切不互相压。
         /// </summary>
         private static Icon BuildDeviceCompact(int size, string text, Color color, bool dim, bool charging,
             DeviceCategory category, int percent, bool hasValue)
@@ -391,42 +389,66 @@ namespace DeviceBattery
             try
             {
                 string glyphText = DeviceGlyphFor(category);
-                if (!string.IsNullOrEmpty(glyphText))
-                {
-                    icon = RenderMask(glyphText, IconGlyphFamily() ?? "Segoe UI Symbol",
-                        FontStyle.Regular, iconPx, dim);
-                }
+                string glyphFamily = IconGlyphFamily();
 
                 bool wantsDigits = hasValue && !string.IsNullOrEmpty(text);
+                // 紧凑版（<24px）同时显示数字和设备图形时必须一起缩：
+                // 16px 槽位里 12px 图形 + 10px 数字两位数字约 11px 宽，放不下，
+                // 所以有图形时数字降 1~2 档、图形按剩余宽度选最大档，保证两者都完整在槽内。
+                int[] digitSizes = text != null && text.Length >= 3
+                    ? new int[] { digitPx - 2, digitPx - 3, digitPx - 4 }
+                    : new int[] { digitPx - 2, digitPx - 3, digitPx - 4, digitPx - 5 };
                 if (wantsDigits)
                 {
-                    // 三位数字号降一档，避免挤掉图标。
-                    int px = text.Length >= 3 ? Math.Max(7, digitPx - 1) : digitPx;
-                    digits = RenderMask(text, DigitTextFamily(), FontStyle.Bold, px, dim);
+                    for (int di = 0; di < digitSizes.Length && digits == null; di++)
+                    {
+                        GlyphMask d = RenderMask(text, DigitTextFamily(), FontStyle.Bold, Math.Max(6, digitSizes[di]), dim);
+                        if (d == null) continue;
+                        digits = d;
+                    }
                 }
-                if (charging)
+                if (icon == null && !string.IsNullOrEmpty(glyphText) && glyphFamily != null)
+                {
+                    icon = RenderMask(glyphText, glyphFamily, FontStyle.Regular, Math.Max(6, iconPx - 3), dim);
+                }
+                // 有图形又有数字时，按剩余宽度把图形再缩到能放下为止；数字优先保持可读，不再把图形丢掉。
+                if (icon != null && digits != null)
+                {
+                    int budget = Math.Max(4, size - digits.Width - gap);
+                    for (int tryPx = iconPx - 3; icon.Width > budget && tryPx > 6; tryPx--)
+                    {
+                        if (icon.Width <= budget) break;
+                        GlyphMask next = RenderMask(glyphText, glyphFamily, FontStyle.Regular, tryPx - 1, dim);
+                        if (next == null) continue;
+                        if (next.Width <= budget)
+                        {
+                            icon.Dispose();
+                            icon = next;
+                            break;
+                        }
+                        next.Dispose();
+                    }
+                }
+                // 数字和图形加起来还超过槽宽（极窄字体环境）：保留数字，图形缩到 5px 以内兜底。
+                if (icon != null && digits != null && icon.Width + gap + digits.Width > size)
+                {
+                    icon.Dispose();
+                    icon = RenderMask(glyphText, glyphFamily, FontStyle.Regular, 5, dim);
+                }
+                if (charging && glyphFamily != null)
                 {
                     // 照参考项目：数字后面再跟一个闪电，而不是拿闪电替换数字。
-                    bolt = RenderMask("\uE945", IconGlyphFamily() ?? "Segoe UI Symbol",
+                    bolt = RenderMask("\uE945", glyphFamily,
                         FontStyle.Regular, Math.Max(6, (int)Math.Round(8f * scale)), dim);
                 }
 
-                // 横向累加宽度，逐块按墨迹高度垂直居中。
-                // 放不下时按「图标+数字+闪电 → 图标+数字 → 图标」降级，
-                // 宁可少画一块也不要三样挤在一起互相压。
+                // 横向累加宽度，逐块按墨迹高度垂直居中；顺序：数字 → 闪电 → 图形（数字在左）。
+                // 充电闪电是附加信息，放不下时先让位；数字和设备图形保留（前面已按剩余宽度选好尺寸）。
                 int totalWidth = MeasureRow(icon, digits, bolt, gap);
                 if (totalWidth > size && bolt != null)
                 {
                     bolt.Dispose();
                     bolt = null;
-                    totalWidth = MeasureRow(icon, digits, null, gap);
-                }
-                if (totalWidth > size && icon != null && digits != null)
-                {
-                    // 数字是主要信息，保留数字、缩小图标。
-                    icon.Dispose();
-                    icon = RenderMask(DeviceGlyphFor(category), IconGlyphFamily() ?? "Segoe UI Symbol",
-                        FontStyle.Regular, Math.Max(5, iconPx - 3), dim);
                     totalWidth = MeasureRow(icon, digits, null, gap);
                 }
                 if (totalWidth <= 0)
@@ -445,23 +467,23 @@ namespace DeviceBattery
                         // 整行居中；超出槽位时左右各裁掉一点（保持视觉居中）。
                         int x = (size - totalWidth) / 2;
                         Color iconColor = dim ? Theme.Alpha(color, 200) : color;
-                        if (icon != null)
-                        {
-                            DrawMask(g, icon, x, (size - icon.Height) / 2, iconColor);
-                            x += icon.Width + gap;
-                        }
                         if (digits != null)
                         {
                             // 低电量数字变红，和参考项目一致。
                             Color digitColor = percent <= 20 ? Theme.Red : color;
                             if (dim) digitColor = Theme.Alpha(digitColor, 200);
                             DrawMask(g, digits, x, (size - digits.Height) / 2, digitColor);
-                            x += digits.Width + 1;
+                            x += digits.Width + (icon != null || bolt != null ? gap : 0);
                         }
                         if (bolt != null)
                         {
-                            // 充电闪电用主题的充电色，和参考项目一致。
+                            // 充电闪电用主题的充电色，和参考项目一致；排在数字之后、图形之前。
                             DrawMask(g, bolt, x, (size - bolt.Height) / 2, Theme.Charging);
+                            x += bolt.Width + (icon != null ? gap : 0);
+                        }
+                        if (icon != null)
+                        {
+                            DrawMask(g, icon, x, (size - icon.Height) / 2, iconColor);
                         }
                     }
                     return FromBitmap(direct);
@@ -479,13 +501,25 @@ namespace DeviceBattery
             }
         }
 
-        /// <summary>一行遮罩的总宽度（图标 + 间距 + 数字 + 间距 + 闪电）。</summary>
+        /// <summary>一行遮罩的总宽度（数字 + 间距 + 闪电 + 间距 + 图标，数字在左）。</summary>
         private static int MeasureRow(GlyphMask icon, GlyphMask digits, GlyphMask bolt, int gap)
         {
             int width = 0;
-            if (icon != null) width += icon.Width;
-            if (digits != null) width += (icon != null ? gap : 0) + digits.Width;
-            if (bolt != null) width += (digits != null ? 1 : (icon != null ? gap : 0)) + bolt.Width;
+            bool hasBefore = false;
+            if (digits != null)
+            {
+                width += digits.Width;
+                hasBefore = true;
+            }
+            if (bolt != null)
+            {
+                width += (hasBefore ? gap : 0) + bolt.Width;
+                hasBefore = true;
+            }
+            if (icon != null)
+            {
+                width += (hasBefore ? gap : 0) + icon.Width;
+            }
             return width;
         }
 
@@ -549,12 +583,15 @@ namespace DeviceBattery
             }
         }
 
-        /// <summary>系统可用的图标字体；三个都没有时返回 null，调用方跳过图形只画电量。</summary>
+        /// <summary>
+        /// 系统可用的图标字体；三个都没有时返回 null，调用方跳过图形只画电量。
+        /// 不回落到 Segoe UI Symbol：它带一批旧版 PUA 码位，Segoe Fluent Icons / MDL2 Assets 的
+        /// 鼠标、键盘、耳机、手柄在这里会被画成同一个方框，设备类别就分不开了。
+        /// </summary>
         private static string IconGlyphFamily()
         {
             if (HasFamily("Segoe Fluent Icons")) { return "Segoe Fluent Icons"; }
             if (HasFamily("Segoe MDL2 Assets")) { return "Segoe MDL2 Assets"; }
-            if (HasFamily("Segoe UI Symbol")) { return "Segoe UI Symbol"; }
             return null;
         }
 
@@ -571,12 +608,13 @@ namespace DeviceBattery
             }
         }
 
-        /// <summary>充电标记：画在右上角，不压住左侧图形和右侧数字。</summary>
+        /// <summary>充电标记：画在数字区右上角（电量数字在左、设备图形在右），不压住数字和图形。</summary>
         private static void DrawDeviceBolt(Graphics graphics, int size, Color color, bool dim)
         {
             float box = Math.Max(6f, size * 0.36f);
+            float boltX = Math.Max(0f, size * 0.42f - box);
             DrawGlyphString(graphics, "\uE945",
-                new RectangleF(size - box, 0f, box, box),
+                new RectangleF(boltX, 0f, box, box),
                 Math.Max(6, (int)Math.Round(box * 0.9f)), color, dim ? 170 : 255);
         }
 

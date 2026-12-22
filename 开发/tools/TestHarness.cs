@@ -59,7 +59,7 @@ internal static class TestHarness
     //   + 1（轮转只保留两份备份）= 653
     //   + 6（空闲工作集回收决策：可见/未满 60 秒/满 60 秒/不足 300 秒/满 300 秒/时钟回拨）= 659。
     //   + 2（PNG 帧改用逐行自适应滤波后：PNG 合计 ≤170000、256 帧 ≤100000 字节）= 661。
-    private const int ExpectedChecks = 661;
+    private const int ExpectedChecks = 663;
 
     private static int _passed;
     private static int _failed;
@@ -115,8 +115,8 @@ internal static class TestHarness
         }
         Check("64 以上帧都是 PNG 条目", largePng && pngCount == 4, pngCount + " 个 PNG");
         Check("16–48 帧也是 PNG 条目", smallPng, smallCount + "/6 个小尺寸 PNG");
-        Check("app.ico 不超过 166000 字节", bytes.Length <= 166000, bytes.Length.ToString());
-        Check("VoltPick.exe 不超过 567000 字节", new FileInfo(exePath).Length <= 567000,
+        Check("app.ico 不超过 157000 字节", bytes.Length <= 157000, bytes.Length.ToString());
+        Check("VoltPick.exe 不超过 558000 字节", new FileInfo(exePath).Length <= 558000,
             new FileInfo(exePath).Length.ToString());
         int pngTotal = 0;
         int frame256 = 0;
@@ -133,8 +133,8 @@ internal static class TestHarness
                 if (side == 256) frame256 = length;
             }
         }
-        Check("PNG 帧合计不超过 166000 字节", pngTotal <= 166000, pngTotal.ToString());
-        Check("256 帧 PNG 不超过 91000 字节", frame256 > 0 && frame256 <= 91000, frame256.ToString());
+        Check("PNG 帧合计不超过 157000 字节", pngTotal <= 157000, pngTotal.ToString());
+        Check("256 帧 PNG 不超过 86000 字节", frame256 > 0 && frame256 <= 86000, frame256.ToString());
         bool allDecoded = true;
         int decoded = 0;
         int[] sizes = new int[] { 16, 20, 24, 32, 40, 48, 64, 96, 128 };
@@ -2074,7 +2074,7 @@ internal static class TestHarness
         }
         Check("重复取墨迹仍可用（位图句柄释放不破坏结果）", repeated, "rep");
 
-        // 托盘图标：16px 用「设备图形 + 右侧竖直电量条」，24px 以上用「图形 + 数字」。
+        // 托盘图标：16px 用「电量数字（左）+ 设备图形（右）」紧凑版，24px 以上用宽版，方向一致。
         DeviceCategory[] allCats = new DeviceCategory[]
         {
             DeviceCategory.Mouse, DeviceCategory.Keyboard, DeviceCategory.Headset, DeviceCategory.Gamepad
@@ -2088,8 +2088,8 @@ internal static class TestHarness
         {
             Check("设备图标保持 16px 尺寸", devIcon.Width == 16 && devIcon.Height == 16,
                 devIcon.Width + "x" + devIcon.Height);
-            int glyphInk = 0;
-            int barInk = 0;
+            int leftInk = 0;
+            int rightInk = 0;
             int diff = 0;
             for (int y = 0; y < 16; y++)
             {
@@ -2097,18 +2097,18 @@ internal static class TestHarness
                 {
                     if (devBmp.GetPixel(x, y).A > 40)
                     {
-                        if (x < 12) glyphInk++; else barInk++;
+                        if (x < 8) leftInk++; else rightInk++;
                     }
                     if (devBmp.GetPixel(x, y).ToArgb() != plainBmp.GetPixel(x, y).ToArgb()) diff++;
                 }
             }
-            Check("16px 左侧有设备图形墨迹", glyphInk >= 20, glyphInk.ToString());
-            Check("16px 右侧有电量数字墨迹", barInk >= 10, barInk.ToString());
+            Check("16px 左侧有电量数字墨迹", leftInk >= 10, leftInk.ToString());
+            Check("16px 右侧有设备图形墨迹", rightInk >= 20, rightInk.ToString());
             Check("设备图标与纯数字位图不同", diff > 40, diff.ToString());
         }
 
-        // 右侧必须是数字（横向铺开），不能退化成一根竖直电量条。
-        Check("16px 右侧是数字而非竖条",
+        // 左侧必须是数字（横向铺开），不能退化成一根竖直电量条。
+        Check("16px 左侧是数字而非竖条",
             DeviceDigitSpan(16, "85") >= 5,
             "数字列跨度=" + DeviceDigitSpan(16, "85"));
 
@@ -2121,6 +2121,14 @@ internal static class TestHarness
         Check("16px 三位数 100 完整显示",
             DeviceDigitSpan(16, "100") >= 6 && DeviceDigitInk(16, "100") >= 15,
             "数字列跨度=" + DeviceDigitSpan(16, "100") + " 墨迹=" + DeviceDigitInk(16, "100"));
+
+        // 数字必须落在图形左侧：拿「有数字」与「占位（只有图形）」做差，差异列（数字）的重心要小于整体墨迹重心。
+        int[] digitAndGlyph = DeviceDigitCentroid(16, "85");
+        Check("16px 数字重心在图形左侧", digitAndGlyph[0] >= 0 && digitAndGlyph[1] >= 0 && digitAndGlyph[0] < digitAndGlyph[1],
+            "数字x=" + digitAndGlyph[0] + " 图形x=" + digitAndGlyph[1]);
+        int[] wideCentroid = DeviceDigitCentroid(24, "85");
+        Check("24px 数字重心在图形左侧", wideCentroid[0] >= 0 && wideCentroid[1] >= 0 && wideCentroid[0] < wideCentroid[1],
+            "数字x=" + wideCentroid[0] + " 图形x=" + wideCentroid[1]);
 
         // 读不到电量时不画数字：图形铺满整宽，右侧不该再出现数字那种横向密集纹样。
         // 判据用「占位图与数字图的差异」比「右侧墨迹为 0」稳，因为图形本身会占满槽位。
@@ -2140,15 +2148,17 @@ internal static class TestHarness
                 {
                     catBitmaps[i] = new Bitmap(icon.ToBitmap());
                 }
+                // 图形在右半区（数字在左）：只统计 x>=8 的墨迹，避免把数字算进图形。
                 int ink = 0;
                 for (int y = 0; y < 16; y++)
                 {
-                    for (int x = 0; x < 12; x++)
+                    for (int x = 8; x < 16; x++)
                     {
                         if (catBitmaps[i].GetPixel(x, y).A > 40) ink++;
                     }
                 }
-                if (ink >= 20) glyphOk++;
+                // 新紧凑布局下图形缩到约 8px：四类右半区墨迹实测 26/22/23/17（阈值取 14）。
+                if (ink >= 14) glyphOk++;
             }
             for (int a = 0; a < allCats.Length; a++)
             {
@@ -2157,7 +2167,7 @@ internal static class TestHarness
                     int changed = 0;
                     for (int y = 0; y < 16; y++)
                     {
-                        for (int x = 0; x < 12; x++)
+                        for (int x = 8; x < 16; x++)
                         {
                             if (catBitmaps[a].GetPixel(x, y).ToArgb() != catBitmaps[b].GetPixel(x, y).ToArgb())
                             {
@@ -2187,20 +2197,25 @@ internal static class TestHarness
         int chargeInk = DeviceInkTotal(16, "85", true);
         Check("充电态图标正常渲染", chargeInk >= 40, chargeInk.ToString());
 
-        // 24px 以上改为「图形 + 数字」并排：右侧要出现数字墨迹。
+        // 24px 以上改为「数字 + 图形」并排：左侧是数字、右侧是设备图形。
         using (Icon wide = IconFactory.BuildDevice(24, "85", Theme.Green, false, 80,
             false, "soft", "auto", DeviceCategory.Mouse))
         using (Bitmap wideBmp = wide.ToBitmap())
         {
+            int leftInk = 0;
             int rightInk = 0;
             for (int y = 0; y < 24; y++)
             {
-                for (int x = 14; x < 24; x++)
+                for (int x = 0; x < 24; x++)
                 {
-                    if (wideBmp.GetPixel(x, y).A > 40) rightInk++;
+                    if (wideBmp.GetPixel(x, y).A > 40)
+                    {
+                        if (x < 10) leftInk++; else rightInk++;
+                    }
                 }
             }
-            Check("24px 右侧有数字墨迹", wide.Width == 24 && rightInk >= 30, rightInk.ToString());
+            Check("24px 左侧有数字墨迹且右侧有图形墨迹", wide.Width == 24 && leftInk >= 20 && rightInk >= 60,
+                leftInk + "/" + rightInk);
         }
 
         // 图标内容设置：默认 device，非法值回落 device，digits 可正确读写。
@@ -3834,6 +3849,35 @@ internal static class TestHarness
         }
     }
 
+    /// <summary>
+    /// 数字与图形的 x 重心（各以像素数加权）：数字用同一类别、不同电量文本的像素并集求重心；
+    /// 图形用同一文本、不同设备类别的像素并集求重心。返回 { 数字x*100, 图形x*100 }，找不到为 -1。
+    /// </summary>
+    private static int[] DeviceDigitCentroid(int size, string text)
+    {
+        using (Icon with = IconFactory.BuildDevice(size, text, Theme.Green, false, 80, false, "soft", "auto", DeviceCategory.Mouse))
+        using (Icon otherText = IconFactory.BuildDevice(size, "42", Theme.Green, false, 80, false, "soft", "auto", DeviceCategory.Mouse))
+        using (Icon otherCat = IconFactory.BuildDevice(size, text, Theme.Green, false, 80, false, "soft", "auto", DeviceCategory.Keyboard))
+        using (Bitmap a = with.ToBitmap())
+        using (Bitmap b = otherText.ToBitmap())
+        using (Bitmap c = otherCat.ToBitmap())
+        {
+            long diffSum = 0, diffN = 0, catSum = 0, catN = 0;
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    if (a.GetPixel(x, y).ToArgb() != b.GetPixel(x, y).ToArgb()) { diffSum += x; diffN++; }
+                    if (a.GetPixel(x, y).ToArgb() != c.GetPixel(x, y).ToArgb()) { catSum += x; catN++; }
+                }
+            }
+            return new int[]
+            {
+                diffN > 0 ? (int)(diffSum * 100 / diffN) : -1,
+                catN > 0 ? (int)(catSum * 100 / catN) : -1
+            };
+        }
+    }
     /// <summary>两张设备图标的像素差异数。</summary>
     private static int DeviceRightDiff(int size, string a, string b)
     {

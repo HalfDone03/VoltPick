@@ -2,8 +2,8 @@
 // 与 trees.c，纯 C# 实现、零外部依赖，输出与 Python zlib.compressobj(9, DEFLATED, 15)
 // 的原始 deflate 流逐字节一致。仅支持 level 9（默认策略）的压缩。
 // 对外只暴露 Compress(byte[])：输入原始数据，返回未加 zlib 头/尾的 deflate 流。
-// 编译：csc /target:exe /codepage:65001 /warn:4 /warnaserror+ \
-//       /r:System.dll 开发\tools\MakeIcon.cs 开发\tools\Deflate9.cs
+// 现行图标工具已改用 Zopfli9.cs（压缩率更高），本文件保留作 level-9 对照/兼容入口，不参与 build.ps1 / test.ps1。
+// 编译：csc /target:library /codepage:65001 /warn:4 /warnaserror+ /r:System.dll 开发\tools\Deflate9.cs
 
 using System;
 using System.Collections.Generic;
