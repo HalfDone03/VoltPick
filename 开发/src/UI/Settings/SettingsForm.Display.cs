@@ -24,7 +24,7 @@ namespace DeviceBattery
 
             _iconPreview.SetState(IconStyleValue(), AppSettings.IconFontKey(_iconFont.SelectedIndex),
                 DigitValue(), false, AppSettings.IconLayoutKey(_iconLayout.SelectedIndex),
-                IconPreviewCategory());
+                IconPreviewCategory(), _autoColor.Checked, AppSettings.Current.CustomColorArgb);
         }
 
         /// <summary>
@@ -62,7 +62,8 @@ namespace DeviceBattery
             _iconFont.SelectedIndexChanged += delegate { UpdateIconPreview(); };
             _iconLayout.SelectedIndexChanged += delegate { UpdateIconPreview(); };
             _autoColor = NewCheck("按电量自动配色");
-            _autoColor.CheckedChanged += delegate { UpdateColorButton(); };
+            _autoColor.CheckedChanged += delegate { UpdateColorButton(); UpdateIconPreview(); };
+            _iconDevice.SelectedIndexChanged += delegate { UpdateIconPreview(); };
             _colorButton = NewButton("选择颜色…", false);
             _colorButton.Click += delegate { PickColor(); };
             tray.AddRow(NewLabel("显示内容", 96), _displayMode);

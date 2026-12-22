@@ -34,6 +34,8 @@ namespace DeviceBattery
         private bool _charging;
         private bool _dirty = true;
         private bool _light = !Theme.IsSystemTaskbarDark();
+        private bool? _autoColorOverride;
+        private int? _customColorOverride;
 
         public IconStylePreview()
         {
@@ -59,12 +61,21 @@ namespace DeviceBattery
         public void SetState(string style, string font, int digitPercent, bool charging,
             string layout, DeviceCategory category)
         {
+            SetState(style, font, digitPercent, charging, layout, category, null, null);
+        }
+
+        /// <summary>同上，并允许传入尚未点「应用」的自动配色/固定色，让预览即时反映待保存设置。</summary>
+        public void SetState(string style, string font, int digitPercent, bool charging,
+            string layout, DeviceCategory category, bool? autoColor, int? customArgb)
+        {
             _style = string.IsNullOrEmpty(style) ? "soft" : style;
             _font = string.IsNullOrEmpty(font) ? "auto" : font;
             _digitPercent = digitPercent;
             _charging = charging;
             _layout = string.IsNullOrEmpty(layout) ? "device" : layout;
             _category = category;
+            _autoColorOverride = autoColor;
+            _customColorOverride = customArgb;
             _dirty = true;
             DropIcons();
             Invalidate();
@@ -100,6 +111,12 @@ namespace DeviceBattery
         {
             return TaskbarStripStyle.DigitColor(light, false, false,
                 AppSettings.Current.AutoColor, AppSettings.Current.CustomColorArgb);
+        }
+
+        /// <summary>按显式自动配色/固定色取预览数字色，与挂件/托盘共用同一套纯函数。</summary>
+        internal static Color PreviewColor(bool light, bool charging, bool autoColor, int customArgb)
+        {
+            return TaskbarStripStyle.DigitColor(light, false, false, autoColor, customArgb);
         }
 
         private void DropIcons()
@@ -147,7 +164,9 @@ namespace DeviceBattery
                 try
                 {
                     // 用真实接口和真实托盘配色画，保证「预览里什么样、托盘里就什么样」。
-                    Color previewColor = PreviewColor(_light, _charging);
+                    Color previewColor = PreviewColor(_light, _charging,
+                        _autoColorOverride.HasValue ? _autoColorOverride.Value : AppSettings.Current.AutoColor,
+                        _customColorOverride.HasValue ? _customColorOverride.Value : AppSettings.Current.CustomColorArgb);
                     string previewText = _digitPercent > 0 ? "88" : "";
                     _icons[i] = string.Equals(_layout, "digits", StringComparison.Ordinal)
                         ? IconFactory.BuildDigits(px, previewText, previewColor,

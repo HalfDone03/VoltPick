@@ -385,6 +385,9 @@ namespace DeviceBattery
 
             _loadedPath = path;
             _data = new BatteryHistoryData();
+            // 配置目录切换时旧闸门必须清空，否则新目录的第一条采样会被旧基线误判为重复而丢弃。
+            Gates.Clear();
+            long maxTime = ToUnixSeconds(DateTime.UtcNow.AddDays(2));
             try
             {
                 if (!File.Exists(path))
@@ -412,15 +415,19 @@ namespace DeviceBattery
                     {
                         series.Samples = new List<BatteryHistorySample>();
                     }
-                    // 手工改坏或写入中断可能留下 null 采样：Clone/IsGap 虽已判空，
-                    // 但 Trim / GateFor / CountSamples 会直接读字段或计入总数，
-                    // 载入时先清掉空项，避免后台记录每轮抛 NRE。
+                    // 手工改坏或写入中断可能留下 null 采样、越界时间或非法百分比：
+                    // Clone/IsGap 虽已判空，但 Trim / GateFor / CountSamples / FromUnixSeconds
+                    // 会直接读字段，极端时间还会让图表和 CSV 导出抛异常，载入时统一清洗。
                     for (int j = series.Samples.Count - 1; j >= 0; j--)
                     {
-                        if (series.Samples[j] == null)
+                        BatteryHistorySample sample = series.Samples[j];
+                        if (sample == null || sample.Time <= 0 || sample.Time > maxTime)
                         {
                             series.Samples.RemoveAt(j);
+                            continue;
                         }
+                        if (sample.Percent < 0) sample.Percent = 0;
+                        if (sample.Percent > 100) sample.Percent = 100;
                     }
                     _data.Series.Add(series);
                 }

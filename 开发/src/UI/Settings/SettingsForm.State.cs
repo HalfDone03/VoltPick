@@ -29,7 +29,7 @@ namespace DeviceBattery
                 _iconDevice.SelectedIndex = IconDeviceIndex(current.IconDevice);
                 _digitSize.SelectedIndex = DigitIndex(current.DigitPercent);
                 _iconStyle.SelectedIndex = IconStyleIndex(current.IconStyle);
-            _iconFont.SelectedIndex = AppSettings.IconFontIndex(current.IconFont);
+                _iconFont.SelectedIndex = AppSettings.IconFontIndex(current.IconFont);
                 _autoColor.Checked = current.AutoColor;
                 _iconLayout.SelectedIndex = AppSettings.IconLayoutIndex(current.TrayIconLayout);
                 _showVoltage.Checked = current.ShowVoltage;
@@ -157,6 +157,7 @@ namespace DeviceBattery
                 {
                     AppSettings.Current.CustomColorArgb = dialog.Color.ToArgb();
                     UpdateColorButton();
+                    UpdateIconPreview();
                     ApplySettings();
                 }
             }

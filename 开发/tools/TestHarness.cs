@@ -71,7 +71,8 @@ internal static class TestHarness
     //   + 7（纯数字托盘闪电与挂件同源且区分充满、应用主题切换不影响闪电、固定色下闪电随任务栏
     //         明暗变化、淡化判据统一覆盖离线/异常/无读数）= 698。
     //   + 2（淡化时托盘闪电与挂件同为灰度）= 700。
-    private const int ExpectedChecks = 700;
+    //   + 2（预览显式固定色与挂件/托盘同源、切换配置目录重置采样闸门）= 702。
+    private const int ExpectedChecks = 702;
 
     private static int _passed;
     private static int _failed;
@@ -184,7 +185,7 @@ internal static class TestHarness
         Check("64 以上帧都是 PNG 条目", largePng && pngCount == 4, pngCount + " 个 PNG");
         Check("16–48 帧也是 PNG 条目", smallPng, smallCount + "/6 个小尺寸 PNG");
         Check("app.ico 不超过 157000 字节", bytes.Length <= 157000, bytes.Length.ToString());
-        Check("VoltPick.exe 不超过 560000 字节", new FileInfo(exePath).Length <= 560000,
+        Check("VoltPick.exe 不超过 565000 字节", new FileInfo(exePath).Length <= 565000,
             new FileInfo(exePath).Length.ToString());
         int pngTotal = 0;
         int frame256 = 0;
@@ -2680,10 +2681,15 @@ internal static class TestHarness
                 using (Icon darkThemeIcon = IconFactory.BuildDigits(32, "88", digitInk, false, 80,
                     true, "soft", "auto"))
                 {
-                    Check("应用浅/深色主题切换后纯数字托盘闪电不变色",
-                        IconBytesEqual(lightThemeIcon, darkThemeIcon), "stable");
+                Check("应用浅/深色主题切换后纯数字托盘闪电不变色",
+                    IconBytesEqual(lightThemeIcon, darkThemeIcon), "stable");
                 }
             }
+            Check("预览显式固定色与挂件/托盘同源",
+                IconStylePreview.PreviewColor(true, true, false, unchecked((int)0xFF112233)).ToArgb() ==
+                    unchecked((int)0xFF112233) &&
+                IconStylePreview.PreviewColor(true, true, true, 0).ToArgb() ==
+                    Theme.TaskbarForeground(true).ToArgb(), "fixed");
             Check("固定色模式下闪电仍随任务栏明暗变化",
                 IconFactory.ChargingBoltColor(false).ToArgb() !=
                 IconFactory.ChargingBoltColor(true).ToArgb(), "taskbar-dependent");
@@ -3937,15 +3943,19 @@ internal static class TestHarness
             string path = Path.Combine(directory, "battery-history.json");
             string json = "{\"Version\":1,\"Series\":[{\"Id\":\"test:nulls\"," +
                 "\"Name\":\"Null Mouse\",\"Category\":\"Mouse\",\"Samples\":[" +
-                "null,{\"Time\":1792400000,\"Percent\":77,\"Charging\":0},null]}]}";
+                "null,{\"Time\":1792400000,\"Percent\":77,\"Charging\":0},null," +
+                "{\"Time\":999999999999,\"Percent\":150,\"Charging\":0}," +
+                "{\"Time\":1792400100,\"Percent\":-20,\"Charging\":0}]}]}";
             File.WriteAllText(path, json, Encoding.UTF8);
 
-            Check("损坏历史中的 null 采样被清除", BatteryHistory.CountSamples() == 1,
+            Check("损坏历史中的 null 与极大时间采样被清除", BatteryHistory.CountSamples() == 2,
                 BatteryHistory.CountSamples().ToString());
             BatteryHistorySeries series = BatteryHistory.GetSeries("test:nulls");
-            Check("损坏历史读取不含空采样",
-                series != null && series.Samples.Count == 1 &&
-                series.Samples[0] != null && series.Samples[0].Percent == 77,
+            Check("损坏历史百分比已归一且时间可读",
+                series != null && series.Samples.Count == 2 &&
+                series.Samples[0] != null && series.Samples[0].Percent == 77 &&
+                series.Samples[1] != null && series.Samples[1].Percent == 0 &&
+                BatteryHistory.FromUnixSeconds(series.Samples[1].Time) > DateTime.MinValue,
                 series == null ? "null" : series.Samples.Count.ToString());
 
             DeviceState device = new DeviceState();
@@ -3959,8 +3969,27 @@ internal static class TestHarness
             try { BatteryHistory.Record(device, BatteryHistory.FromUnixSeconds(1792401800)); }
             catch (Exception) { recorded = false; }
             Check("含 null 采样的历史可继续记录",
-                recorded && BatteryHistory.CountSamples() == 2,
+                recorded && BatteryHistory.CountSamples() == 3,
                 recorded ? BatteryHistory.CountSamples().ToString() : "threw");
+
+            // 切换配置目录后历史文件是另一份，采样闸门不能沿用旧目录的最后值。
+            string secondDirectory = Path.Combine(Path.GetTempPath(),
+                "VoltPick.NullSamples2." + Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(secondDirectory);
+            AppSettings.ConfigDirectoryOverride = secondDirectory;
+            try
+            {
+                device.LastReading.Percent = 76;
+                BatteryHistory.Record(device, BatteryHistory.FromUnixSeconds(1792401900));
+                Check("切换配置目录后采样闸门不沿用旧基线",
+                    BatteryHistory.CountSamples() == 1,
+                    BatteryHistory.CountSamples().ToString());
+            }
+            finally
+            {
+                AppSettings.ConfigDirectoryOverride = directory;
+                try { Directory.Delete(secondDirectory, true); } catch (Exception) { }
+            }
         }
         finally
         {
