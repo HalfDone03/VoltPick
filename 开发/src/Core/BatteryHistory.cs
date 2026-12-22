@@ -412,6 +412,16 @@ namespace DeviceBattery
                     {
                         series.Samples = new List<BatteryHistorySample>();
                     }
+                    // 手工改坏或写入中断可能留下 null 采样：Clone/IsGap 虽已判空，
+                    // 但 Trim / GateFor / CountSamples 会直接读字段或计入总数，
+                    // 载入时先清掉空项，避免后台记录每轮抛 NRE。
+                    for (int j = series.Samples.Count - 1; j >= 0; j--)
+                    {
+                        if (series.Samples[j] == null)
+                        {
+                            series.Samples.RemoveAt(j);
+                        }
+                    }
                     _data.Series.Add(series);
                 }
             }
@@ -484,7 +494,8 @@ namespace DeviceBattery
         {
             long cutoff = nowSeconds - RetentionDays * 24L * 60L * 60L;
             int first = 0;
-            while (first < series.Samples.Count && series.Samples[first].Time < cutoff)
+            while (first < series.Samples.Count &&
+                   (series.Samples[first] == null || series.Samples[first].Time < cutoff))
             {
                 first++;
             }

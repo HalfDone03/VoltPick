@@ -112,10 +112,10 @@ namespace DeviceBattery
             try
             {
                 // 数字走和原来完全相同的管线，占满整个槽位，不再被类别图挤小。
-                Icon plain = BuildDigits(size, text, color, dim, digitPercent, charging, style, font);
-                using (Bitmap direct = new Bitmap(plain.ToBitmap()))
+                using (Icon plain = BuildDigits(size, text, color, dim, digitPercent, charging, style, font))
+                using (Bitmap source = plain.ToBitmap())
+                using (Bitmap direct = new Bitmap(source))
                 {
-                    plain.Dispose();
                     using (Graphics graphics = Graphics.FromImage(direct))
                     {
                         graphics.SmoothingMode = SmoothingMode.AntiAlias;
@@ -375,8 +375,16 @@ namespace DeviceBattery
         /// <summary>充电闪电颜色：深色任务栏用亮青蓝，浅色任务栏用高对比深青蓝，避免浅底发虚。</summary>
         internal static Color ChargingBoltColor()
         {
-            return Theme.IsSystemTaskbarDark()
-                ? Theme.Charging
+            return ChargingBoltColor(Theme.IsSystemTaskbarDark());
+        }
+
+        /// <summary>按任务栏明暗选闪电色，供预览与测试直接比较两套配色。</summary>
+        internal static Color ChargingBoltColor(bool dark)
+        {
+            // 固定取任务栏专用色，不随应用浅/深色主题改动 Theme.Charging：
+            // 应用浅色主题会把 Theme.Charging 压暗到 (2,132,199)，在深色任务栏上只有 3.98:1。
+            return dark
+                ? Color.FromArgb(56, 189, 248)
                 : Color.FromArgb(0, 95, 180);
         }
 

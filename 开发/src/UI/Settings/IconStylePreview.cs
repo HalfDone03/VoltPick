@@ -16,8 +16,8 @@ namespace DeviceBattery
     /// 不存在「预览一套、实际另一套」的偏差；尺寸也是按当前缩放系数实算的，
     /// 125%/150% DPI 下预览里的小图就是托盘真实大小。
     ///
-    /// 底色固定画一条深色槽位条：托盘不论系统深浅色都是深底浅字，
-    /// 跟着设置页换成白底反而看不出真实观感。
+    /// 槽位条底色和图标颜色都跟着系统任务栏明暗走：Windows 支持浅色任务栏，
+    /// 固定深色条会让浅色任务栏上的深绿数字和深蓝闪电在预览里几乎看不见。
     /// </summary>
     internal sealed class IconStylePreview : Control
     {
@@ -33,6 +33,7 @@ namespace DeviceBattery
         private int _digitPercent = 80;
         private bool _charging;
         private bool _dirty = true;
+        private bool _light = !Theme.IsSystemTaskbarDark();
 
         public IconStylePreview()
         {
@@ -88,6 +89,20 @@ namespace DeviceBattery
             Height = UiScale.Scale(DesignHeight, _factor);
         }
 
+        /// <summary>预览槽位底色：与真实任务栏底色一致。</summary>
+        internal static Color PreviewStrip(bool light)
+        {
+            return Theme.TaskbarPlate(light);
+        }
+
+        /// <summary>预览数字颜色：与 TaskbarStripStyle.TrayIconColor 对 88% 电量的取色一致。</summary>
+        internal static Color PreviewColor(bool light, bool charging)
+        {
+            return charging && AppSettings.Current.AutoColor
+                ? Theme.TaskbarCharging(light)
+                : Theme.AccentColor(88);
+        }
+
         private void DropIcons()
         {
             for (int i = 0; i < _icons.Length; i++)
@@ -102,6 +117,13 @@ namespace DeviceBattery
 
         private void EnsureIcons()
         {
+            bool light = !Theme.IsSystemTaskbarDark();
+            if (light != _light)
+            {
+                _light = light;
+                _dirty = true;
+                DropIcons();
+            }
             if (!_dirty)
             {
                 return;
@@ -125,9 +147,8 @@ namespace DeviceBattery
                 }
                 try
                 {
-                    // 用真实接口画，保证「预览里什么样、托盘里就什么样」。
-                    Color previewColor = Theme.StatusColor(
-                        _charging ? DeviceStatus.Charging : DeviceStatus.Online, 88);
+                    // 用真实接口和真实托盘配色画，保证「预览里什么样、托盘里就什么样」。
+                    Color previewColor = PreviewColor(_light, _charging);
                     string previewText = _digitPercent > 0 ? "88" : "";
                     _icons[i] = string.Equals(_layout, "digits", StringComparison.Ordinal)
                         ? IconFactory.BuildDigits(px, previewText, previewColor,
@@ -161,11 +182,13 @@ namespace DeviceBattery
             Rectangle strip = new Rectangle(0, 0, width, stripH);
             using (GraphicsPath path = Surface.Rounded(this, strip, UiScale.Scale(8, _factor)))
             {
-                using (SolidBrush fill = new SolidBrush(Color.FromArgb(32, 32, 36)))
+                using (SolidBrush fill = new SolidBrush(PreviewStrip(_light)))
                 {
                     g.FillPath(fill, path);
                 }
-                using (Pen border = new Pen(Theme.CardBorder, 1f))
+                using (Pen border = new Pen(_light
+                    ? Color.FromArgb(208, 212, 218)
+                    : Color.FromArgb(63, 63, 70), 1f))
                 {
                     g.DrawPath(border, path);
                 }

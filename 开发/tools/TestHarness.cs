@@ -64,7 +64,9 @@ internal static class TestHarness
     //         角标不盖数字图形、角标颜色为 Theme.Charging；普通态也保留主题颜色）= 667。
     //   + 9（角标按真实墨迹动态找空白并全类别零重叠、淡化态零重叠、闪电按任务栏明暗取高对比色、
     //         宽版闪电与数字分区不重叠、无图标字体矢量兜底、重复渲染确定性与占位符充电态）= 676。
-    private const int ExpectedChecks = 676;
+    //   + 8（损坏历史 null 采样清除后可读/可继续记录、设置页图标预览按系统任务栏明暗取真实托盘
+    //         充电色与槽位色且数字/闪电对比均 ≥4.5:1、带类别角标数字图标保留独立角标）= 684。
+    private const int ExpectedChecks = 684;
 
     private static int _passed;
     private static int _failed;
@@ -81,6 +83,13 @@ internal static class TestHarness
             _failed++;
             Console.WriteLine("  FAIL  " + name + "  -> " + detail);
         }
+    }
+
+    private static double ContrastRatio(Color a, Color b)
+    {
+        double la = Theme.RelativeLuminance(a);
+        double lb = Theme.RelativeLuminance(b);
+        return (Math.Max(la, lb) + 0.05) / (Math.Min(la, lb) + 0.05);
     }
 
     /// <summary>
@@ -121,7 +130,7 @@ internal static class TestHarness
         Check("64 以上帧都是 PNG 条目", largePng && pngCount == 4, pngCount + " 个 PNG");
         Check("16–48 帧也是 PNG 条目", smallPng, smallCount + "/6 个小尺寸 PNG");
         Check("app.ico 不超过 157000 字节", bytes.Length <= 157000, bytes.Length.ToString());
-        Check("VoltPick.exe 不超过 559000 字节", new FileInfo(exePath).Length <= 559000,
+        Check("VoltPick.exe 不超过 560000 字节", new FileInfo(exePath).Length <= 560000,
             new FileInfo(exePath).Length.ToString());
         int pngTotal = 0;
         int frame256 = 0;
@@ -455,6 +464,28 @@ internal static class TestHarness
         Check("16px 托盘数字笔芯不发虚", digit16Solid >= 0.25,
             string.Format("{0:P1}（{1}/{2}）", digit16Solid, digit16Core, digit16Ink));
 
+        // 带类别角标的数字图标：新增的中间 Bitmap 必须逐层释放，角标本身仍要画出来。
+        using (Icon catIcon = IconFactory.BuildDigitsWithCategory(32, "88", Theme.Green, false, 80,
+            false, "soft", "auto", DeviceCategory.Mouse))
+        using (Icon plainIcon = IconFactory.BuildDigits(32, "88", Theme.Green, false, 80,
+            false, "soft", "auto"))
+        using (Bitmap catBitmap = catIcon.ToBitmap())
+        using (Bitmap plainBitmap = plainIcon.ToBitmap())
+        {
+            int badgePixels = 0;
+            for (int y = 0; y < 32; y++)
+            {
+                for (int x = 0; x < 32; x++)
+                {
+                    if (catBitmap.GetPixel(x, y).ToArgb() != plainBitmap.GetPixel(x, y).ToArgb())
+                    {
+                        badgePixels++;
+                    }
+                }
+            }
+            Check("带类别角标的数字图标保留独立角标", badgePixels > 0, badgePixels.ToString());
+        }
+
         // 设置页的图标预览控件：高度由它自己按缩放系数算，SettingsSection 排版时直接读，
         // 所以必须先确认「基准高度」和「随缩放长高」两件事都成立，否则高 DPI 下会被裁掉一截。
         using (IconStylePreview preview = new IconStylePreview())
@@ -467,6 +498,24 @@ internal static class TestHarness
             Check("图标预览随缩放长高", previewScaled >= previewBase + 40,
                 string.Format("{0} -> {1}", previewBase, previewScaled));
         }
+
+        // 预览必须和真实托盘共用明暗配色，否则浅色任务栏下深蓝闪电在深色槽位上几乎看不见。
+        Check("浅色任务栏预览充电数字取真实托盘色",
+            IconStylePreview.PreviewColor(true, true).ToArgb() == Theme.TaskbarCharging(true).ToArgb(),
+            IconStylePreview.PreviewColor(true, true).ToString());
+        Check("深色任务栏预览充电数字取真实托盘色",
+            IconStylePreview.PreviewColor(false, true).ToArgb() == Theme.TaskbarCharging(false).ToArgb(),
+            IconStylePreview.PreviewColor(false, true).ToString());
+        double previewLightContrast = Math.Min(
+            ContrastRatio(IconStylePreview.PreviewStrip(true), IconStylePreview.PreviewColor(true, true)),
+            ContrastRatio(IconStylePreview.PreviewStrip(true), IconFactory.ChargingBoltColor(false)));
+        Check("浅色任务栏预览槽位与数字/闪电均高对比", previewLightContrast >= 4.5,
+            previewLightContrast.ToString("F2"));
+        double previewDarkContrast = Math.Min(
+            ContrastRatio(IconStylePreview.PreviewStrip(false), IconStylePreview.PreviewColor(false, true)),
+            ContrastRatio(IconStylePreview.PreviewStrip(false), IconFactory.ChargingBoltColor(true)));
+        Check("深色任务栏预览槽位与数字/闪电均高对比", previewDarkContrast >= 4.5,
+            previewDarkContrast.ToString("F2"));
 
         // 图标文字测量必须在确定主题下进行：前面的 Theme.Apply(savedThemeMode)
         // 让主题取决于本机系统设置，浅色下深色文字与浅色背景的暗像素判定会失真。
@@ -1361,6 +1410,10 @@ internal static class TestHarness
         Console.WriteLine();
         Console.WriteLine("=== 历史保留与清理 ===");
         CheckHistoryRetention();
+
+        Console.WriteLine();
+        Console.WriteLine("=== 损坏历史中的空采样 ===");
+        CheckCorruptHistorySamples();
 
         Console.WriteLine();
         Console.WriteLine("=== ATK 电量帧解析 ===");
@@ -2315,7 +2368,7 @@ internal static class TestHarness
         // 充电闪电按任务栏明暗选色：浅色任务栏上不能是低对比的浅青蓝。
         bool darkTaskbar = Theme.IsSystemTaskbarDark();
         Color badgeBoltColor = IconFactory.ChargingBoltColor();
-        Color expectedBolt = darkTaskbar ? Theme.Charging : Color.FromArgb(0, 95, 180);
+        Color expectedBolt = darkTaskbar ? Color.FromArgb(56, 189, 248) : Color.FromArgb(0, 95, 180);
         Color plateColor = Theme.TaskbarPlate(!darkTaskbar);
         Func<int, double> channel = delegate(int c)
         {
@@ -3691,6 +3744,55 @@ internal static class TestHarness
         Check("重试间隔封顶 5 分钟", BatteryService.ComputeRetrySeconds(5) == 300 &&
             BatteryService.ComputeRetrySeconds(9) == 300,
             BatteryService.ComputeRetrySeconds(9) + " s");
+    }
+
+    private static void CheckCorruptHistorySamples()
+    {
+        string directory = Path.Combine(Path.GetTempPath(),
+            "VoltPick.NullSamples." + Guid.NewGuid().ToString("N"));
+        string oldOverride = AppSettings.ConfigDirectoryOverride;
+        bool oldEnabled = AppSettings.Current.HistoryEnabled;
+        Directory.CreateDirectory(directory);
+        try
+        {
+            AppSettings.ConfigDirectoryOverride = directory;
+            AppSettings.Current.HistoryEnabled = true;
+            BatteryHistory.ResetForTests();
+            string path = Path.Combine(directory, "battery-history.json");
+            string json = "{\"Version\":1,\"Series\":[{\"Id\":\"test:nulls\"," +
+                "\"Name\":\"Null Mouse\",\"Category\":\"Mouse\",\"Samples\":[" +
+                "null,{\"Time\":1792400000,\"Percent\":77,\"Charging\":0},null]}]}";
+            File.WriteAllText(path, json, Encoding.UTF8);
+
+            Check("损坏历史中的 null 采样被清除", BatteryHistory.CountSamples() == 1,
+                BatteryHistory.CountSamples().ToString());
+            BatteryHistorySeries series = BatteryHistory.GetSeries("test:nulls");
+            Check("损坏历史读取不含空采样",
+                series != null && series.Samples.Count == 1 &&
+                series.Samples[0] != null && series.Samples[0].Percent == 77,
+                series == null ? "null" : series.Samples.Count.ToString());
+
+            DeviceState device = new DeviceState();
+            device.Id = "test:nulls";
+            device.DisplayName = "Null Mouse";
+            device.Category = DeviceCategory.Mouse;
+            device.LastReading = new BatteryReading();
+            device.LastReading.Percent = 76;
+            device.LastReading.Charging = false;
+            bool recorded = true;
+            try { BatteryHistory.Record(device, BatteryHistory.FromUnixSeconds(1792401800)); }
+            catch (Exception) { recorded = false; }
+            Check("含 null 采样的历史可继续记录",
+                recorded && BatteryHistory.CountSamples() == 2,
+                recorded ? BatteryHistory.CountSamples().ToString() : "threw");
+        }
+        finally
+        {
+            AppSettings.Current.HistoryEnabled = oldEnabled;
+            AppSettings.ConfigDirectoryOverride = oldOverride;
+            BatteryHistory.ResetForTests();
+            try { Directory.Delete(directory, true); } catch (Exception) { }
+        }
     }
 
     private static void CheckWorkingSetTrim()
