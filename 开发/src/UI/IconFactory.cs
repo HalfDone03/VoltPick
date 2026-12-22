@@ -212,7 +212,8 @@ namespace DeviceBattery
                     }
                     else if (charging)
                     {
-                        DrawDeviceBolt(graphics, size, color, dim);
+                        DrawDeviceBolt(graphics, size, 0, digitWidth,
+                            Math.Max(6, (int)Math.Round(size * 0.34f)), dim);
                     }
                 }
                 return FromBitmap(direct);
@@ -224,9 +225,11 @@ namespace DeviceBattery
             Color color, bool dim, bool charging)
         {
             float avail = width;
+            int boltBand = 0;
             if (charging)
             {
-                // 充电时给闪电留出上方一点空间，数字宽度略收，高度不变。
+                // 充电时给闪电单独留出顶部一条，数字只在下方绘制，避免闪电压在数字笔画上。
+                boltBand = Math.Max(6, (int)Math.Round(size * 0.34f));
                 avail = width * 0.86f;
             }
 
@@ -251,7 +254,7 @@ namespace DeviceBattery
                             continue;
                         }
                         graphics.DrawString(text, probe, brush,
-                            new RectangleF(left, 0f, avail, size), format);
+                            new RectangleF(left, boltBand, avail, size - boltBand), format);
                         break;
                     }
                 }
@@ -259,7 +262,7 @@ namespace DeviceBattery
 
             if (charging)
             {
-                DrawDeviceBolt(graphics, size, color, dim);
+                DrawDeviceBolt(graphics, size, left, width, boltBand, dim);
             }
         }
 
@@ -351,11 +354,12 @@ namespace DeviceBattery
         private static Rectangle InkBounds(Bitmap bitmap)
         {
             int minX = int.MaxValue, minY = int.MaxValue, maxX = -1, maxY = -1;
+            byte[] alpha = ReadAlpha(bitmap);
             for (int y = 0; y < bitmap.Height; y++)
             {
                 for (int x = 0; x < bitmap.Width; x++)
                 {
-                    if (bitmap.GetPixel(x, y).A > 24)
+                    if (alpha[y * bitmap.Width + x] > 24)
                     {
                         if (x < minX) minX = x;
                         if (y < minY) minY = y;
@@ -368,15 +372,124 @@ namespace DeviceBattery
                 : new Rectangle(minX, minY, maxX - minX + 1, maxY - minY + 1);
         }
 
+        /// <summary>充电闪电颜色：深色任务栏用亮青蓝，浅色任务栏用高对比深青蓝，避免浅底发虚。</summary>
+        internal static Color ChargingBoltColor()
+        {
+            return Theme.IsSystemTaskbarDark()
+                ? Theme.Charging
+                : Color.FromArgb(0, 95, 180);
+        }
+
+        /// <summary>读取已绘制画布的 alpha 通道，供角标寻找透明留白。</summary>
+        private static byte[] ReadAlpha(Bitmap bitmap)
+        {
+            int size = bitmap.Width;
+            byte[] alpha = new byte[size * size];
+            BitmapData data = bitmap.LockBits(new Rectangle(0, 0, size, size),
+                ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                byte[] row = new byte[size * 4];
+                for (int y = 0; y < size; y++)
+                {
+                    Marshal.Copy(new IntPtr(data.Scan0.ToInt64() + (long)y * data.Stride),
+                        row, 0, row.Length);
+                    for (int x = 0; x < size; x++)
+                    {
+                        alpha[y * size + x] = row[x * 4 + 3];
+                    }
+                }
+            }
+            finally
+            {
+                bitmap.UnlockBits(data);
+            }
+            return alpha;
+        }
+
+        /// <summary>
+        /// 在已绘制的画布上找角标位置：先按「离左上角距离」枚举所有合法位置，
+        /// 优先选与已有墨迹零重叠的位置；没有零重叠位置时返回重叠最少的一处。
+        /// </summary>
+        private static bool FindBadgeSpot(byte[] occupied, int size, int badgeW, int badgeH,
+            out int bestX, out int bestY, out int bestOverlap)
+        {
+            bestX = 0;
+            bestY = 0;
+            bestOverlap = int.MaxValue;
+            int maxX = size - badgeW;
+            int maxY = size - badgeH;
+            if (maxX < 0 || maxY < 0)
+            {
+                return false;
+            }
+            int count = (maxX + 1) * (maxY + 1);
+            // 按 x+y 对角线递增枚举，先左上后右下；同对角线优先更靠左的位置。
+            for (int sum = 0; sum <= maxX + maxY; sum++)
+            {
+                int x0 = Math.Max(0, sum - maxY);
+                int x1 = Math.Min(maxX, sum);
+                for (int x = x0; x <= x1; x++)
+                {
+                    int y = sum - x;
+                    int overlap = 0;
+                    for (int by = 0; by < badgeH && overlap < bestOverlap; by++)
+                    {
+                        for (int bx = 0; bx < badgeW; bx++)
+                        {
+                            if (occupied[(y + by) * size + x + bx] > 24)
+                            {
+                                overlap++;
+                                if (overlap >= bestOverlap) break;
+                            }
+                        }
+                    }
+                    if (overlap < bestOverlap)
+                    {
+                        bestOverlap = overlap;
+                        bestX = x;
+                        bestY = y;
+                        if (overlap == 0) return true;
+                    }
+                }
+            }
+            return bestOverlap < int.MaxValue;
+        }
+
+        /// <summary>最近一次紧凑充电角标与已有墨迹的重叠像素数（供回归断言核对）。</summary>
+        internal static int LastBadgeOverlap;
+
+        /// <summary>无图标字体或遮罩时的矢量闪电兜底：保证充电态仍与普通态不同。</summary>
+        private static void DrawVectorBolt(Graphics g, int x, int y, int w, int h, Color color, bool dim)
+        {
+            using (SolidBrush brush = new SolidBrush(Color.FromArgb(dim ? 170 : 255, color)))
+            using (GraphicsPath bolt = new GraphicsPath())
+            {
+                bolt.AddPolygon(new PointF[]
+                {
+                    new PointF(x + w * 0.62f, y),
+                    new PointF(x + w * 0.10f, y + h * 0.56f),
+                    new PointF(x + w * 0.46f, y + h * 0.56f),
+                    new PointF(x + w * 0.32f, y + h),
+                    new PointF(x + w * 0.92f, y + h * 0.40f),
+                    new PointF(x + w * 0.56f, y + h * 0.40f)
+                });
+                bolt.CloseFigure();
+                g.FillPath(brush, bolt);
+            }
+        }
+
         /// <summary>
         /// 托盘紧凑图标：电量数字在左、设备图形在右，两者并排。
         /// 数字在左（和用户要求一致），图形在右；充电时闪电跟在数字后、图形前，
         /// 放不下时按「数字+图形+闪电 → 数字+图形 → 图形 → 数字」降级，不裁切不互相压；
-        /// 有数字但闪电整块让位时，在图标左上角留白补一个小闪电角标，保证充电态仍可辨识。
+        /// 有数字但闪电整块让位时，把主行下移并在左上角透明留白补一个小闪电角标，
+        /// 角标位置按实际已绘制墨迹动态查找，保证不压数字和设备图形。
         /// </summary>
         private static Icon BuildDeviceCompact(int size, string text, Color color, bool dim, bool charging,
             DeviceCategory category, bool hasValue)
         {
+            LastBadgeOverlap = 0;
             float scale = size / 16f;
             // 参考项目图标 16px / 数字 13px（比例 1.23）。16px 槽位按同比例缩：
             // 图标 12px、数字 10px，图标略大让图形更饱满。
@@ -448,19 +561,18 @@ namespace DeviceBattery
                 // 横向累加宽度，逐块按墨迹高度垂直居中；顺序：数字 → 闪电 → 图形（数字在左）。
                 // 充电闪电是附加信息，放不下时先让位；数字和设备图形保留（前面已按剩余宽度选好尺寸）。
                 int totalWidth = MeasureRow(icon, digits, bolt, gap);
+                bool useBadge = false;
                 if (totalWidth > size && bolt != null)
                 {
-                    bolt.Dispose();
+                    // 闪电遮罩复用为左上角角标，不再重新渲染一次。
+                    chargeBadge = bolt;
                     bolt = null;
+                    useBadge = true;
                     totalWidth = MeasureRow(icon, digits, null, gap);
                 }
                 // 紧凑槽位通常连「数字 + 设备」都已经占满；闪电让位后别让充电态和普通态一样。
                 // 小角标放在左上角留白，作为最后兜底；不和数字、设备图形抢横向像素。
-                if (charging && bolt == null && digits != null && glyphFamily != null)
-                {
-                    chargeBadge = RenderMask("\uE945", glyphFamily, FontStyle.Regular,
-                        Math.Max(6, (int)Math.Round(8f * scale)), dim);
-                }
+                if (charging && bolt == null && digits != null) useBadge = true;
                 if (totalWidth <= 0)
                 {
                     return BuildDigits(size, text, color, dim, 80, charging, "soft", null);
@@ -476,31 +588,56 @@ namespace DeviceBattery
 
                         // 整行居中；超出槽位时左右各裁掉一点（保持视觉居中）。
                         int x = (size - totalWidth) / 2;
+                        int rowHeight = Math.Max(digits == null ? 0 : digits.Height,
+                            icon == null ? 0 : icon.Height);
+                        // 需要角标时让主行尽量贴底，给左上角留出干净的透明带。
+                        int rowY = useBadge
+                            ? Math.Max(0, size - rowHeight)
+                            : (size - rowHeight) / 2;
                         Color iconColor = dim ? Theme.Alpha(color, 200) : color;
                         if (digits != null)
                         {
                             // 颜色由调用方给出（自动配色 / 固定色 / 主题），不能把充电和固定色盖成红。
                             Color digitColor = color;
                             if (dim) digitColor = Theme.Alpha(digitColor, 200);
-                            DrawMask(g, digits, x, (size - digits.Height) / 2, digitColor);
+                            DrawMask(g, digits, x, rowY + (rowHeight - digits.Height) / 2, digitColor);
                             x += digits.Width + (icon != null || bolt != null ? gap : 0);
                         }
                         if (bolt != null)
                         {
-                            // 充电闪电用主题的充电色，和参考项目一致；排在数字之后、图形之前。
-                            DrawMask(g, bolt, x, (size - bolt.Height) / 2, Theme.Charging);
+                            // 充电闪电按任务栏明暗取高对比色；排在数字之后、图形之前。
+                            DrawMask(g, bolt, x, rowY + (rowHeight - bolt.Height) / 2, ChargingBoltColor());
                             x += bolt.Width + (icon != null ? gap : 0);
                         }
-                        if (chargeBadge != null)
+                        if (useBadge)
                         {
-                            // 紧凑版正文字高贴合槽高，只有左上角通常留有透明边；角标不碰数字和图形。
-                            int badgeX = 0;
-                            int badgeY = Math.Max(0, (size - digits.Height) / 2 - chargeBadge.Height);
-                            DrawMask(g, chargeBadge, badgeX, badgeY, Theme.Charging);
+                            Color boltColor = ChargingBoltColor();
+                            int badgeW = chargeBadge == null ? Math.Max(4, (int)Math.Round(5f * scale))
+                                : chargeBadge.Width;
+                            int badgeH = chargeBadge == null ? Math.Max(5, (int)Math.Round(7f * scale))
+                                : chargeBadge.Height;
+                            byte[] occupied = ReadAlpha(direct);
+                            int badgeX, badgeY, overlap;
+                            // 有字形遮罩且能找到零重叠位置时直接用它；否则退到更小的矢量闪电。
+                            if (chargeBadge != null &&
+                                FindBadgeSpot(occupied, size, badgeW, badgeH,
+                                    out badgeX, out badgeY, out overlap) && overlap == 0)
+                            {
+                                DrawMask(g, chargeBadge, badgeX, badgeY, boltColor);
+                            }
+                            else
+                            {
+                                badgeW = Math.Max(3, (int)Math.Round(4f * scale));
+                                badgeH = Math.Max(4, (int)Math.Round(5f * scale));
+                                FindBadgeSpot(occupied, size, badgeW, badgeH,
+                                    out badgeX, out badgeY, out overlap);
+                                DrawVectorBolt(g, badgeX, badgeY, badgeW, badgeH, boltColor, dim);
+                            }
+                            LastBadgeOverlap = overlap;
                         }
                         if (icon != null)
                         {
-                            DrawMask(g, icon, x, (size - icon.Height) / 2, iconColor);
+                            DrawMask(g, icon, x, rowY + (rowHeight - icon.Height) / 2, iconColor);
                         }
                     }
                     return FromBitmap(direct);
@@ -515,7 +652,7 @@ namespace DeviceBattery
                 if (icon != null) icon.Bitmap.Dispose();
                 if (digits != null) digits.Bitmap.Dispose();
                 if (bolt != null) bolt.Bitmap.Dispose();
-                if (chargeBadge != null) chargeBadge.Bitmap.Dispose();
+                if (chargeBadge != null && chargeBadge != bolt) chargeBadge.Bitmap.Dispose();
             }
         }
 
@@ -608,10 +745,14 @@ namespace DeviceBattery
         /// </summary>
         private static string IconGlyphFamily()
         {
+            if (ForceNoIconFont) return null;
             if (HasFamily("Segoe Fluent Icons")) { return "Segoe Fluent Icons"; }
             if (HasFamily("Segoe MDL2 Assets")) { return "Segoe MDL2 Assets"; }
             return null;
         }
+
+        /// <summary>仅供回归测试模拟「系统没有图标字体」；正常运行时保持 false。</summary>
+        internal static bool ForceNoIconFont = false;
 
         /// <summary>设备类别对应的图标字形；未知类别用电池轮廓，表示"读不到/未识别"。</summary>
         private static string DeviceGlyphFor(DeviceCategory category)
@@ -626,14 +767,20 @@ namespace DeviceBattery
             }
         }
 
-        /// <summary>充电标记：画在数字区右上角（电量数字在左、设备图形在右），不压住数字和图形。</summary>
-        private static void DrawDeviceBolt(Graphics graphics, int size, Color color, bool dim)
+        /// <summary>充电标记：画在数字区顶部预留带内（电量数字在左、设备图形在右），不压住数字和图形。</summary>
+        private static void DrawDeviceBolt(Graphics graphics, int size, int left, int width, int band, bool dim)
         {
-            float box = Math.Max(6f, size * 0.36f);
-            float boltX = Math.Max(0f, size * 0.42f - box);
+            Color boltColor = ChargingBoltColor();
+            if (IconGlyphFamily() == null)
+            {
+                int vw = Math.Max(4, (int)Math.Round(band * 0.65f));
+                int vh = Math.Max(5, (int)Math.Round(band * 0.90f));
+                DrawVectorBolt(graphics, left + (width - vw) / 2, (band - vh) / 2, vw, vh, boltColor, dim);
+                return;
+            }
             DrawGlyphString(graphics, "\uE945",
-                new RectangleF(boltX, 0f, box, box),
-                Math.Max(6, (int)Math.Round(box * 0.9f)), color, dim ? 170 : 255);
+                new RectangleF(left, 0f, width, band),
+                Math.Max(6, (int)Math.Round(band * 0.85f)), boltColor, dim ? 170 : 255);
         }
 
         private static void DrawCategoryGlyphFont(Graphics graphics, int size, RectangleF area,

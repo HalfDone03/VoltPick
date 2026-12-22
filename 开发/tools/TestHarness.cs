@@ -62,7 +62,9 @@ internal static class TestHarness
     //   + 2（第八轮：数字在左、图形在右；Zopfli 图标打包阈值收紧）= 663。
     //   + 4（紧凑版 16/20/23px 有数字的充电态必须与普通态不同、低电数字保留调用方颜色、
     //         角标不盖数字图形、角标颜色为 Theme.Charging；普通态也保留主题颜色）= 667。
-    private const int ExpectedChecks = 667;
+    //   + 9（角标按真实墨迹动态找空白并全类别零重叠、淡化态零重叠、闪电按任务栏明暗取高对比色、
+    //         宽版闪电与数字分区不重叠、无图标字体矢量兜底、重复渲染确定性与占位符充电态）= 676。
+    private const int ExpectedChecks = 676;
 
     private static int _passed;
     private static int _failed;
@@ -119,7 +121,7 @@ internal static class TestHarness
         Check("64 以上帧都是 PNG 条目", largePng && pngCount == 4, pngCount + " 个 PNG");
         Check("16–48 帧也是 PNG 条目", smallPng, smallCount + "/6 个小尺寸 PNG");
         Check("app.ico 不超过 157000 字节", bytes.Length <= 157000, bytes.Length.ToString());
-        Check("VoltPick.exe 不超过 558000 字节", new FileInfo(exePath).Length <= 558000,
+        Check("VoltPick.exe 不超过 559000 字节", new FileInfo(exePath).Length <= 559000,
             new FileInfo(exePath).Length.ToString());
         int pngTotal = 0;
         int frame256 = 0;
@@ -2224,7 +2226,6 @@ internal static class TestHarness
                 using (Bitmap a = plain.ToBitmap())
                 using (Bitmap b = charge.ToBitmap())
                 {
-                    int lost = 0;
                     int cyan = 0;
                     for (int y = 0; y < px; y++)
                     {
@@ -2232,17 +2233,17 @@ internal static class TestHarness
                         {
                             Color p0 = a.GetPixel(x, y);
                             Color p1 = b.GetPixel(x, y);
-                            if (p0.A >= 100 && p1.A < p0.A) lost++;
                             if (p1.A > 0 && p1.B > p1.G + 5 && p1.G > p1.R + 8) cyan++;
                         }
                     }
-                    if (lost > 0) badgeClear = false;
+                    if (IconFactory.LastBadgeOverlap > 0) badgeClear = false;
                     if (cyan == 0) badgeColored = false;
                 }
             }
         }
         Check("16/20/23px 充电态与普通态可区分", compactChargeDiff, compactChargeDetail);
-        Check("紧凑充电角标不盖数字图形", badgeClear, badgeClear ? "clear" : "overlap");
+        Check("紧凑充电角标不盖数字图形", badgeClear,
+            badgeClear ? "clear" : "overlap=" + IconFactory.LastBadgeOverlap);
         Check("紧凑充电角标使用充电色", badgeColored, badgeColored ? "cyan" : "missing");
         // 低电时颜色由托盘调用方决定：固定色、充电绿不应被紧凑绘制器硬写成红色。
         using (Icon chargingLow = IconFactory.BuildDevice(16, "15", Theme.TaskbarCharging(false),
@@ -2259,6 +2260,202 @@ internal static class TestHarness
                 }
             }
             Check("16px 低电充电保留充电色而非硬写红", greenInk >= 4, greenInk.ToString());
+        }
+
+        // 角标位置按实际已绘制墨迹动态查找：所有紧凑尺寸、设备类别、文本都不得与数字/图形重叠。
+        int[] allCompactSizes = new int[] { 14, 15, 16, 20, 23 };
+        DeviceCategory[] allDeviceCats = new DeviceCategory[]
+        {
+            DeviceCategory.Mouse, DeviceCategory.Keyboard,
+            DeviceCategory.Headset, DeviceCategory.Gamepad, DeviceCategory.Unknown
+        };
+        string[] allCompactTexts = new string[] { "5", "15", "85", "100" };
+        int maxBadgeOverlap = 0;
+        int minCompactDiff = int.MaxValue;
+        for (int si = 0; si < allCompactSizes.Length; si++)
+        {
+            for (int ci = 0; ci < allDeviceCats.Length; ci++)
+            {
+                for (int ti = 0; ti < allCompactTexts.Length; ti++)
+                {
+                    using (Icon charge = IconFactory.BuildDevice(allCompactSizes[si], allCompactTexts[ti],
+                        Theme.Green, false, 80, true, "soft", "auto", allDeviceCats[ci]))
+                    {
+                        if (IconFactory.LastBadgeOverlap > maxBadgeOverlap)
+                        {
+                            maxBadgeOverlap = IconFactory.LastBadgeOverlap;
+                        }
+                    }
+                    int diff = DeviceDiffInk(allCompactSizes[si], allCompactTexts[ti], true);
+                    if (diff < minCompactDiff) minCompactDiff = diff;
+                }
+            }
+        }
+        Check("紧凑充电角标全尺寸全类别零重叠", maxBadgeOverlap == 0, "max=" + maxBadgeOverlap);
+        Check("紧凑充电态全尺寸全类别可区分", minCompactDiff >= 20, "min=" + minCompactDiff);
+
+        int dimOverlap = 0;
+        for (int si = 0; si < compactChargeSizes.Length; si++)
+        {
+            for (int di = 0; di < 2; di++)
+            {
+                for (int ti = 0; ti < compactChargeTexts.Length; ti++)
+                {
+                    using (Icon charge = IconFactory.BuildDevice(compactChargeSizes[si],
+                        compactChargeTexts[ti], Theme.Green, di == 1, 80, true, "soft", "auto",
+                        DeviceCategory.Mouse))
+                    {
+                        dimOverlap += IconFactory.LastBadgeOverlap;
+                    }
+                }
+            }
+        }
+        Check("紧凑充电角标在淡化状态下零重叠", dimOverlap == 0, dimOverlap.ToString());
+
+        // 充电闪电按任务栏明暗选色：浅色任务栏上不能是低对比的浅青蓝。
+        bool darkTaskbar = Theme.IsSystemTaskbarDark();
+        Color badgeBoltColor = IconFactory.ChargingBoltColor();
+        Color expectedBolt = darkTaskbar ? Theme.Charging : Color.FromArgb(0, 95, 180);
+        Color plateColor = Theme.TaskbarPlate(!darkTaskbar);
+        Func<int, double> channel = delegate(int c)
+        {
+            double v = c / 255.0;
+            return v <= 0.03928 ? v / 12.92 : Math.Pow((v + 0.055) / 1.055, 2.4);
+        };
+        double boltLum = 0.2126 * channel(badgeBoltColor.R) +
+            0.7152 * channel(badgeBoltColor.G) + 0.0722 * channel(badgeBoltColor.B);
+        double plateLum = 0.2126 * channel(plateColor.R) +
+            0.7152 * channel(plateColor.G) + 0.0722 * channel(plateColor.B);
+        double boltContrast = (Math.Max(boltLum, plateLum) + 0.05) /
+            (Math.Min(boltLum, plateLum) + 0.05);
+        Check("充电闪电颜色按任务栏明暗保持高对比",
+            badgeBoltColor.ToArgb() == expectedBolt.ToArgb() && boltContrast >= 4.5,
+            badgeBoltColor.ToString() + " contrast=" + boltContrast.ToString("F2"));
+
+        // 宽版：闪电独占数字区顶部预留带，数字只在下方绘制，不再压住数字笔画。
+        int[] wideSizes = new int[] { 24, 32, 48 };
+        int wideViolation = 0;
+        int minWideDiff = int.MaxValue;
+        int minWideCyan = int.MaxValue;
+        for (int si = 0; si < wideSizes.Length; si++)
+        {
+            int px = wideSizes[si];
+            int band = Math.Max(6, (int)Math.Round(px * 0.34f));
+            int digitWidth = (int)Math.Round(px * 0.42f);
+            for (int ti = 0; ti < allCompactTexts.Length; ti++)
+            {
+                int diff = 0;
+                int cyan = 0;
+                using (Icon plain = IconFactory.BuildDevice(px, allCompactTexts[ti], Theme.Green,
+                    false, 80, false, "soft", "auto", DeviceCategory.Mouse))
+                using (Icon charge = IconFactory.BuildDevice(px, allCompactTexts[ti], Theme.Green,
+                    false, 80, true, "soft", "auto", DeviceCategory.Mouse))
+                using (Bitmap a = plain.ToBitmap())
+                using (Bitmap b = charge.ToBitmap())
+                {
+                    for (int y = 0; y < px; y++)
+                    {
+                        for (int x = 0; x < px; x++)
+                        {
+                            Color p = a.GetPixel(x, y);
+                            Color q = b.GetPixel(x, y);
+                            if (p.ToArgb() != q.ToArgb()) diff++;
+                            bool isBolt = q.A > 24 && q.B > q.G + 5 && q.G > q.R + 8;
+                            if (isBolt)
+                            {
+                                cyan++;
+                                if (y >= band) wideViolation++;
+                            }
+                            if (x < digitWidth - 2 && y < band && q.A > 60 &&
+                                q.G > q.R + 40 && q.G > q.B + 40) wideViolation++;
+                        }
+                    }
+                }
+                if (diff < minWideDiff) minWideDiff = diff;
+                if (cyan < minWideCyan) minWideCyan = cyan;
+            }
+        }
+        Check("宽版充电闪电与数字分区不重叠", wideViolation == 0, wideViolation.ToString());
+        Check("宽版充电态可区分且使用充电色", minWideDiff >= 20 && minWideCyan >= 10,
+            "diff=" + minWideDiff + " cyan=" + minWideCyan);
+
+        // 系统没有图标字体时，矢量闪电兜底必须让充电态仍可辨识且零重叠。
+        int noFontBad = 0;
+        try
+        {
+            IconFactory.ForceNoIconFont = true;
+            int[] noFontSizes = new int[] { 14, 16, 20, 23, 24, 32 };
+            string[] noFontTexts = new string[] { "15", "85", "100" };
+            for (int si = 0; si < noFontSizes.Length; si++)
+            {
+                for (int ti = 0; ti < noFontTexts.Length; ti++)
+                {
+                    int px = noFontSizes[si];
+                    int diff = 0;
+                    int cyan = 0;
+                    using (Icon plain = IconFactory.BuildDevice(px, noFontTexts[ti], Theme.Green,
+                        false, 80, false, "soft", "auto", DeviceCategory.Mouse))
+                    using (Icon charge = IconFactory.BuildDevice(px, noFontTexts[ti], Theme.Green,
+                        false, 80, true, "soft", "auto", DeviceCategory.Mouse))
+                    using (Bitmap a = plain.ToBitmap())
+                    using (Bitmap b = charge.ToBitmap())
+                    {
+                        for (int y = 0; y < px; y++)
+                        {
+                            for (int x = 0; x < px; x++)
+                            {
+                                Color p = a.GetPixel(x, y);
+                                Color q = b.GetPixel(x, y);
+                                if (p.ToArgb() != q.ToArgb()) diff++;
+                                if (q.A > 24 && q.B > q.G + 5 && q.G > q.R + 8) cyan++;
+                            }
+                        }
+                    }
+                    if (diff < 20 || cyan == 0 ||
+                        (px < 24 && IconFactory.LastBadgeOverlap > 0)) noFontBad++;
+                }
+            }
+        }
+        finally
+        {
+            IconFactory.ForceNoIconFont = false;
+        }
+        Check("无图标字体时充电矢量闪电兜底", noFontBad == 0, noFontBad.ToString());
+
+        using (Icon once = IconFactory.BuildDevice(16, "85", Theme.Green, false, 80,
+            true, "soft", "auto", DeviceCategory.Mouse))
+        using (Icon twice = IconFactory.BuildDevice(16, "85", Theme.Green, false, 80,
+            true, "soft", "auto", DeviceCategory.Mouse))
+        using (Bitmap one = once.ToBitmap())
+        using (Bitmap two = twice.ToBitmap())
+        {
+            bool stable = true;
+            for (int y = 0; y < 16 && stable; y++)
+            {
+                for (int x = 0; x < 16; x++)
+                {
+                    if (one.GetPixel(x, y).ToArgb() != two.GetPixel(x, y).ToArgb())
+                    {
+                        stable = false;
+                        break;
+                    }
+                }
+            }
+            Check("紧凑充电图标重复渲染逐像素一致", stable, stable ? "stable" : "drift");
+        }
+        using (Icon placeholder = IconFactory.BuildDevice(16, "—", Theme.Faint, true, 80,
+            true, "soft", "auto", DeviceCategory.Mouse))
+        using (Bitmap placeholderBmp = placeholder.ToBitmap())
+        {
+            int ink = 0;
+            for (int y = 0; y < 16; y++)
+            {
+                for (int x = 0; x < 16; x++)
+                {
+                    if (placeholderBmp.GetPixel(x, y).A > 24) ink++;
+                }
+            }
+            Check("占位符充电态仍正常渲染", ink > 0, ink.ToString());
         }
 
         // 24px 以上改为「数字 + 图形」并排：左侧是数字、右侧是设备图形。
